@@ -5,6 +5,9 @@ on:
   push:
     branches: [main, master]
 
+permissions:
+  contents: write
+
 jobs:
   ipa:
     runs-on: macos-latest
@@ -63,3 +66,17 @@ jobs:
         with:
           name: spellbook-ipa
           path: ${{ env.PROJECT_DIR }}/Spellbook.ipa
+
+      # Also save the IPA to the 'builds' branch, so it can be fetched with
+      # git (Claude's workspace can't reach GitHub's artifact storage).
+      - name: Publish IPA to the builds branch
+        working-directory: ${{ env.PROJECT_DIR }}
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/pub" && cp Spellbook.ipa "$RUNNER_TEMP/pub/"
+          cd "$RUNNER_TEMP/pub"
+          git init -q && git checkout -q -b builds
+          git add Spellbook.ipa
+          git -c user.name="github-actions" -c user.email="actions@github.com" commit -qm "Spellbook.ipa from ${GITHUB_SHA::7}"
+          git push -qf "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" builds
