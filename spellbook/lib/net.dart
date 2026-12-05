@@ -192,13 +192,18 @@ Future<String> postForm(String url, Map<String, String> body, {String? referer})
 }
 
 Future<Map<String, dynamic>> fetchJson(String url, {Map<String, String>? headers}) async {
+  final body = await fetchJsonAny(url, headers: headers);
+  if (body is! Map<String, dynamic>) throw SiteException('Unexpected response.');
+  return body;
+}
+
+/// A JSON response of any shape (object or list).
+Future<dynamic> fetchJsonAny(String url, {Map<String, String>? headers}) async {
   final res = await httpClient
       .get(Uri.parse(url), headers: headers ?? const {'User-Agent': 'Spellbook/2.2'})
       .timeout(requestTimeout);
   _checkStatus(res.statusCode, url);
-  final body = jsonDecode(utf8.decode(res.bodyBytes));
-  if (body is! Map<String, dynamic>) throw SiteException('Unexpected response.');
-  return body;
+  return jsonDecode(utf8.decode(res.bodyBytes));
 }
 
 /// Turns an exception into a sentence a person can act on.

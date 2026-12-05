@@ -12,6 +12,7 @@ import 'dart:ui';
 
 import 'package:folio_reader/models.dart';
 import 'package:folio_reader/engine/multporn.dart';
+import 'package:folio_reader/engine/nhentai.dart';
 import 'package:folio_reader/engine/eightmuses.dart';
 import 'package:folio_reader/engine/engine.dart' show madaraTags;
 import 'package:html/parser.dart' as hp;
@@ -540,5 +541,11 @@ void main() {
       final doc = hp.parse(Element('Characters', 'Raven') + Element('Parody', 'Teen Titans') + Element('Artist', 'Bob'));
       expect(madaraTags(doc).map((t) => t.token).toSet(), {'character:raven', 'series:teen_titans', 'artist:bob'});
     });
+  });
+  test('nhentai search syntax and tags', () {
+    expect(nhentaiQuery('female:big_breasts -male:yaoi series:blue_archive glasses'),
+        'tag:"big breasts" -tag:"yaoi" parody:"blue archive" glasses');
+    expect(nhentaiTag({'type': 'category', 'name': 'Doujinshi'})?.token, 'type:doujinshi');
+    expect(nhentaiTag({'type': 'parody', 'name': 'original'}), isNull);
   });
 }

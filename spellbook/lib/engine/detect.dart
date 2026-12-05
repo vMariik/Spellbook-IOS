@@ -81,6 +81,12 @@ Future<DetectResult> detectSite(String input) async {
     if (first.items.isEmpty) throw SiteException('Luscious returned no albums.');
     return DetectResult(s, first.items, null);
   }
+  if (normHost(uri.host) == 'nhentai.net') {
+    final s = SourceConfig(id: id, name: 'nhentai', url: 'https://nhentai.net/', engine: 'nhentai');
+    final first = await createEngine(s).listPage(null, 1);
+    if (first.items.isEmpty) throw SiteException('nhentai returned no comics.');
+    return DetectResult(s, first.items, null);
+  }
   if (normHost(uri.host) == 'multporn.net') {
     final s = SourceConfig(id: id, name: 'MultPorn', url: 'https://multporn.net/', engine: 'multporn');
     final first = await createEngine(s).listPage(null, 1);
@@ -203,6 +209,7 @@ bool upgradeEngine(SourceConfig s) {
   if (host == 'e-hentai.org') engine = 'ehentai';
   if (host.endsWith('luscious.net')) engine = 'luscious';
   if (host == 'multporn.net') engine = 'multporn';
+  if (host == 'nhentai.net') engine = 'nhentai';
   if (host.endsWith('8muses.com')) engine = 'eightmuses';
   if (host == 'allporncomic.com') engine = 'madara';
   if (engine == null || s.engine == engine) return false;
@@ -210,6 +217,7 @@ bool upgradeEngine(SourceConfig s) {
   if (engine == 'luscious') s.url = 'https://members.luscious.net/';
   if (engine == 'hentai2read') s.url = 'https://hentai2read.com/';
   if (engine == 'eightmuses') s.url = 'https://comics.8muses.com/';
+  if (engine == 'nhentai') s.url = 'https://nhentai.net/';
   // Start its index over with the new engine.
   for (final k in ['listDone', 'nextUrl', 'page', 'lastUpdate']) {
     s.profile.remove(k);

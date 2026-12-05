@@ -13,6 +13,7 @@ import 'imhentai.dart';
 import 'luscious.dart';
 import 'mangadex.dart';
 import 'multporn.dart';
+import 'nhentai.dart';
 import 'eightmuses.dart';
 
 /// Everything the app needs from one site.
@@ -81,6 +82,7 @@ SiteEngine createEngine(SourceConfig s) => switch (s.engine) {
       'hentai2read' => Hentai2ReadEngine(s),
       'imhentai' => ImhentaiEngine(s),
       'multporn' => MultPornEngine(s),
+      'nhentai' => NhentaiEngine(s),
       'eightmuses' => EightMusesEngine(s),
       _ => GenericEngine(s),
     };

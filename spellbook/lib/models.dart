@@ -64,6 +64,7 @@ class SourceConfig {
         'hentai2read' => 'Hentai2Read',
         'imhentai' => 'HentaiFox-family site',
         'multporn' => 'MultPorn',
+        'nhentai' => 'nhentai',
         'eightmuses' => '8muses',
         _ => 'Auto-detected',
       };

@@ -26,18 +26,13 @@ class Hentai2ReadEngine extends GenericEngine {
 
   @override
   Future<ListResult> listPage(String? url, int page) async {
-    final f = await fetch(_listUrl(page), referer: base);
+    // Follow the site's own pager when we have its link; otherwise build
+    // the address for this page number.
+    final target = (url != null && url.startsWith(root)) ? url : _listUrl(page);
+    final f = await fetch(target, referer: base);
     var items = parseH2rList(f.doc, f.url, source.id);
     if (items.isEmpty) items = findItems(f.doc, f.url, source.id);
-    // The pager's highest page number, when it shows one.
-    var last = 0;
-    for (final a in f.doc.querySelectorAll('.pagination a[href], ul.pagination li a')) {
-      final m = RegExp(r'/last-added/(\d+)/?').firstMatch(a.attributes['href'] ?? '');
-      final n = int.tryParse(m?.group(1) ?? collapse(a.text)) ?? 0;
-      if (n > last) last = n;
-    }
-    final more = last > 0 ? page < last : items.isNotEmpty;
-    return ListResult(items, more ? _listUrl(page + 1) : null);
+    return ListResult(items, h2rNextPage(f.doc, f.url, page) ?? (items.isEmpty ? null : _listUrl(page + 1)));
   }
 
   @override
@@ -159,4 +154,26 @@ List<Chapter> parseH2rChapters(Document doc, String titleUrl) {
   }
   final nums = byNum.keys.toList()..sort();
   return [for (final n in nums) byNum[n]!];
+}
+
+/// The pager's link to the page after [page]: a rel=next / "»" / "Next"
+/// link, or one whose address ends in page+1.
+String? h2rNextPage(Document doc, String pageUrl, int page) {
+  final links = doc.querySelectorAll('a[href]');
+  for (final a in links) {
+    final rel = a.attributes['rel'] ?? '';
+    final text = collapse(a.text).toLowerCase();
+    final inPager = a.parent?.parent?.classes.contains('pagination') == true ||
+        a.parent?.classes.contains('pagination') == true;
+    if (rel.contains('next') || (inPager && (text == '»' || text == '›' || text.startsWith('next')))) {
+      final u = absoluteUrl(pageUrl, a.attributes['href']);
+      if (u.isNotEmpty && u != pageUrl) return u;
+    }
+  }
+  for (final a in links) {
+    final href = a.attributes['href'] ?? '';
+    if (!href.contains('hentai-list')) continue;
+    if (RegExp('/${page + 1}/?(?:[?#].*)?\$').hasMatch(href)) return absoluteUrl(pageUrl, href);
+  }
+  return null;
 }

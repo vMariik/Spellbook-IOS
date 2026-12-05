@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 
 import 'net.dart';
+import 'screens/site_browser.dart' show adBlockers;
 
 /// A hidden built-in browser that passes Cloudflare-style checks the way a
 /// real browser does, and makes requests from inside the site's page.
@@ -81,6 +82,8 @@ class BrowserBridge {
       initialSettings: InAppWebViewSettings(
         userAgent: browserUserAgent,
         javaScriptEnabled: true,
+        javaScriptCanOpenWindowsAutomatically: false,
+        contentBlockers: adBlockers,
       ),
       onWebViewCreated: (c) => tab.controller = c,
       onLoadStop: (c, url) {

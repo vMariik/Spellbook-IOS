@@ -114,7 +114,23 @@ class _SiteBrowserPageState extends State<SiteBrowserPage> {
                 userAgent: browserUserAgent,
                 javaScriptEnabled: true,
                 useHybridComposition: true,
+                // No pop-ups, pop-unders or ad networks.
+                javaScriptCanOpenWindowsAutomatically: false,
+                supportMultipleWindows: false,
+                useShouldOverrideUrlLoading: true,
+                contentBlockers: adBlockers,
               ),
+              shouldOverrideUrlLoading: (c, action) async {
+                // Ads that take over the whole page lead to another site.
+                final to = action.request.url;
+                final from = Uri.tryParse(widget.url);
+                if (to == null || from == null || !(action.isForMainFrame)) {
+                  return NavigationActionPolicy.ALLOW;
+                }
+                return sameSite(to.host, from.host) || to.host.endsWith('cloudflare.com')
+                    ? NavigationActionPolicy.ALLOW
+                    : NavigationActionPolicy.CANCEL;
+              },
               onWebViewCreated: (c) => _c = c,
               onProgressChanged: (c, p) {
                 if (mounted) setState(() => _progress = p / 100);
@@ -131,3 +147,28 @@ class _SiteBrowserPageState extends State<SiteBrowserPage> {
     );
   }
 }
+
+/// Whether two hosts belong to the same site (nhentai.net / i3.nhentai.net).
+bool sameSite(String a, String b) {
+  String root(String h) {
+    final parts = h.toLowerCase().split('.');
+    return parts.length <= 2 ? parts.join('.') : parts.sublist(parts.length - 2).join('.');
+  }
+
+  return root(a) == root(b);
+}
+
+/// Common ad and pop-under networks on comic sites.
+final List<ContentBlocker> adBlockers = [
+  for (final d in const [
+    'exoclick', 'exosrv', 'exdynsrv', 'realsrv', 'juicyads', 'trafficjunky', 'trafficstars',
+    'tsyndicate', 'popads', 'popcash', 'adsterra', 'propellerads', 'onclickads', 'hilltopads',
+    'clickadu', 'adspyglass', 'magsrv', 'a-ads', 'adnxs', 'doubleclick', 'googlesyndication',
+    'adcash', 'ero-advertising', 'plugrush', 'crakrevenue', 'admaven', 'pemsrv', 'mnaspm',
+    'syndication.realsrv', 'twinrdengine', 'bngpt', 'acscdn', 'lovesloaded', 'ad-maven',
+  ])
+    ContentBlocker(
+      trigger: ContentBlockerTrigger(urlFilter: '.*$d\\..*'),
+      action: ContentBlockerAction(type: ContentBlockerActionType.BLOCK),
+    ),
+];
