@@ -1,0 +1,82 @@
+{
+ "version": 1,
+ "packs": [
+  {
+   "id": "multporn",
+   "host": "multporn.net",
+   "label": "",
+   "parts": [
+    "multporn.db.gz.000"
+   ],
+   "bytes": 9441302,
+   "comics": 21639,
+   "created": "2026-12-05T21:47:16.782996+00:00",
+   "recommended": true
+  },
+  {
+   "id": "nhentai-english",
+   "host": "nhentai.net",
+   "label": "English",
+   "parts": [
+    "nhentai-english.db.gz.000",
+    "nhentai-english.db.gz.001"
+   ],
+   "bytes": 76899200,
+   "comics": 151332,
+   "created": "2026-12-05T21:54:54.934593+00:00",
+   "recommended": true
+  },
+  {
+   "id": "nhentai-japanese",
+   "host": "nhentai.net",
+   "label": "Japanese",
+   "parts": [
+    "nhentai-japanese.db.gz.000",
+    "nhentai-japanese.db.gz.001",
+    "nhentai-japanese.db.gz.002",
+    "nhentai-japanese.db.gz.003"
+   ],
+   "bytes": 143192905,
+   "comics": 348051,
+   "created": "2026-12-05T21:54:54.934593+00:00",
+   "recommended": false
+  },
+  {
+   "id": "nhentai-chinese",
+   "host": "nhentai.net",
+   "label": "Chinese",
+   "parts": [
+    "nhentai-chinese.db.gz.000",
+    "nhentai-chinese.db.gz.001"
+   ],
+   "bytes": 72415757,
+   "comics": 166965,
+   "created": "2026-12-05T21:54:54.934593+00:00",
+   "recommended": false
+  },
+  {
+   "id": "nhentai-other",
+   "host": "nhentai.net",
+   "label": "Other languages",
+   "parts": [
+    "nhentai-other.db.gz.000"
+   ],
+   "bytes": 28687,
+   "comics": 64,
+   "created": "2026-12-05T21:54:54.934593+00:00",
+   "recommended": false
+  },
+  {
+   "id": "8muses",
+   "host": "8muses.com",
+   "label": "",
+   "parts": [
+    "8muses.db.gz.000"
+   ],
+   "bytes": 9858480,
+   "comics": 40389,
+   "created": "2026-12-05T22:07:31.542645+00:00",
+   "recommended": true
+  }
+ ]
+}
