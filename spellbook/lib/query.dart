@@ -68,6 +68,14 @@ class SqlWhere {
   final List<Object?> args;
 }
 
+/// The stored namespaces a search namespace matches.
+List<String> tagNamespacesFor(String ns) => switch (ns) {
+      'tag' => const ['tag', 'female', 'male'],
+      'female' => const ['female', 'tag'],
+      'male' => const ['male', 'tag'],
+      _ => [ns],
+    };
+
 String _likeEscape(String s) =>
     s.replaceAll(r'\', r'\\').replaceAll('%', r'\%').replaceAll('_', r'\_');
 
@@ -96,16 +104,26 @@ SqlWhere buildWhere(
   parts.add('a.source_id IN (${List.filled(ids.length, '?').join(',')})');
   args.addAll(ids);
 
-  const tagExists =
-      'EXISTS (SELECT 1 FROM tags t WHERE t.article_key = a.key AND t.ns = ? AND t.name = ?)';
+  // Sites file the same tag differently: e-hentai as female:/male:, most
+  // others as a plain tag:. So tag:x matches all three, and female:x /
+  // male:x also match a plain tag:x.
+  String tagExists(String ns) {
+    final nss = tagNamespacesFor(ns);
+    return 'EXISTS (SELECT 1 FROM tags t WHERE t.article_key = a.key AND t.ns IN '
+        '(${List.filled(nss.length, '?').join(',')}) AND t.name = ?)';
+  }
+
   const anyTag =
       'EXISTS (SELECT 1 FROM tags t WHERE t.article_key = a.key AND t.name = ?)';
 
   for (final t in terms) {
     if (t.ns == 'source') continue;
     if (t.ns != null) {
-      parts.add(t.exclude ? 'NOT $tagExists' : tagExists);
-      args..add(t.ns)..add(t.value);
+      final cond = tagExists(t.ns!);
+      parts.add(t.exclude ? 'NOT $cond' : cond);
+      args
+        ..addAll(tagNamespacesFor(t.ns!))
+        ..add(t.value);
     } else {
       final cond = "(a.title_lc LIKE ? ESCAPE '\\' OR $anyTag)";
       parts.add(t.exclude ? 'NOT $cond' : cond);
@@ -113,8 +131,10 @@ SqlWhere buildWhere(
     }
   }
   for (final tag in excluded) {
-    parts.add('NOT $tagExists');
-    args..add(tag.ns)..add(tag.name);
+    parts.add('NOT ${tagExists(tag.ns)}');
+    args
+      ..addAll(tagNamespacesFor(tag.ns))
+      ..add(tag.name);
   }
   return SqlWhere(parts.join(' AND '), args);
 }

@@ -71,7 +71,14 @@ class _SearchScreenState extends State<SearchScreen> {
     final q = searchRequest.value;
     if (q == null) return;
     searchRequest.value = null;
-    _query = q;
+    if (q.startsWith('+ ')) {
+      final token = q.substring(2).trim();
+      final parts = _query.split(' ').where((p) => p.isNotEmpty).toList();
+      if (!parts.contains(token)) parts.add(token);
+      _query = parts.join(' ');
+    } else {
+      _query = q;
+    }
     _run();
   }
 

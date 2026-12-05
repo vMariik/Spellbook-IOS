@@ -283,6 +283,12 @@ class _ArticleSheetState extends State<_ArticleSheet> {
     searchRequest.value = t.token;
   }
 
+  /// Long press: add the tag to the current search.
+  void _addTag(Tag t) {
+    Navigator.of(context).pop();
+    searchRequest.value = '+ ${t.token}';
+  }
+
   Future<void> _read({int? chapterIndex}) async {
     final chapters = _chapters;
     if (chapters == null || chapters.isEmpty) return;
@@ -498,7 +504,10 @@ class _ArticleSheetState extends State<_ArticleSheet> {
               child: Wrap(
                 spacing: 6,
                 runSpacing: 6,
-                children: [for (final t in list) TagChip(tag: t, onTap: () => _searchTag(t))],
+                children: [
+                  for (final t in list)
+                    TagChip(tag: t, onTap: () => _searchTag(t), onLongPress: () => _addTag(t)),
+                ],
               ),
             ),
           ],

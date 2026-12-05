@@ -34,9 +34,10 @@ Color namespaceColor(String ns) => switch (ns) {
     };
 
 class TagChip extends StatelessWidget {
-  const TagChip({super.key, required this.tag, this.onTap, this.small = false, this.count});
+  const TagChip({super.key, required this.tag, this.onTap, this.onLongPress, this.small = false, this.count});
   final Tag tag;
   final VoidCallback? onTap;
+  final VoidCallback? onLongPress;
   final bool small;
   final int? count;
 
@@ -53,6 +54,7 @@ class TagChip extends StatelessWidget {
       child: InkWell(
         borderRadius: BorderRadius.circular(small ? 6 : 8),
         onTap: onTap,
+        onLongPress: onLongPress,
         child: Padding(
           padding: EdgeInsets.symmetric(horizontal: small ? 6 : 10, vertical: small ? 2 : 6),
           child: Text(

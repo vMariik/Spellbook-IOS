@@ -11,6 +11,7 @@ import 'tags.dart';
 final AppStore store = AppStore();
 
 /// Set this to make the Search tab run a query (e.g. from a tag chip).
+/// A value starting with "+ " is added to the current search instead.
 final ValueNotifier<String?> searchRequest = ValueNotifier<String?>(null);
 
 String newId(String prefix) => '${prefix}_${DateTime.now().microsecondsSinceEpoch}';
