@@ -4,6 +4,7 @@ import 'package:sqflite/sqflite.dart';
 import 'models.dart';
 import 'query.dart';
 import 'tags.dart';
+import 'versions.dart' show coreTitle;
 
 /// The local index of every comic and tag found on the user's sites.
 final AppDb db = AppDb();
@@ -29,7 +30,7 @@ class AppDb {
     final path = p.join(await getDatabasesPath(), 'folio_index.db');
     _db = await openDatabase(
       path,
-      version: 3,
+      version: 4,
       onUpgrade: (d, from, to) async {
         if (from < 2) {
           // Violet's namespaces: mixed/other → tag; "artist cg" → artistcg.
@@ -60,12 +61,19 @@ class AppDb {
             }
           }
         }
+        if (from < 4) {
+          await d.execute("ALTER TABLE articles ADD COLUMN dup TEXT NOT NULL DEFAULT ''");
+          await d.execute('CREATE INDEX idx_articles_dup ON articles(dup)');
+          await _fillDupKeys(d);
+        }
       },
       onCreate: (d, v) async {
         await d.execute('CREATE TABLE articles('
             'key TEXT PRIMARY KEY, source_id TEXT NOT NULL, url TEXT NOT NULL, '
             'title TEXT NOT NULL, title_lc TEXT NOT NULL, cover TEXT NOT NULL DEFAULT \'\', '
-            'detail INTEGER NOT NULL DEFAULT 0, added INTEGER NOT NULL)');
+            'detail INTEGER NOT NULL DEFAULT 0, added INTEGER NOT NULL, '
+            "dup TEXT NOT NULL DEFAULT '')");
+        await d.execute('CREATE INDEX idx_articles_dup ON articles(dup)');
         await d.execute('CREATE INDEX idx_articles_source ON articles(source_id, detail)');
         await d.execute('CREATE INDEX idx_articles_added ON articles(added)');
         await d.execute('CREATE TABLE tags('
@@ -98,8 +106,8 @@ class AppDb {
             'SELECT cover FROM articles WHERE key = ?', [a.key]);
         if (existing.isEmpty) {
           await txn.rawInsert(
-            'INSERT INTO articles(key, source_id, url, title, title_lc, cover, detail, added) '
-            'VALUES(?,?,?,?,?,?,?,?)',
+            'INSERT INTO articles(key, source_id, url, title, title_lc, cover, detail, added, dup) '
+            'VALUES(?,?,?,?,?,?,?,?,?)',
             [
               a.key,
               a.sourceId,
@@ -109,6 +117,7 @@ class AppDb {
               a.cover,
               detailDone ? 1 : 0,
               order(),
+              dupKey(a.title, violetTags(a.tags)),
             ],
           );
           added++;
@@ -146,6 +155,13 @@ class AppDb {
         }
       }
       await txn.rawUpdate('UPDATE articles SET detail = 1 WHERE key = ?', [key]);
+      if (clean.isNotEmpty) {
+        final row = await txn.rawQuery('SELECT title FROM articles WHERE key = ?', [key]);
+        final title = row.firstOrNull?['title'] as String?;
+        if (title != null) {
+          await txn.rawUpdate('UPDATE articles SET dup = ? WHERE key = ?', [dupKey(title, clean), key]);
+        }
+      }
     });
   }
 
@@ -219,17 +235,34 @@ class AppDb {
     String sort = 'latest',
     int limit = 60,
     int offset = 0,
+    bool dedupe = false,
   }) async {
     final where = buildWhere(parseQuery(query), sources: sources, excluded: excluded);
-    final order = switch (sort) {
-      'title' => 'a.title_lc ASC',
-      'random' => 'RANDOM()',
-      _ => 'a.added DESC',
-    };
-    final rows = await _d.rawQuery(
-      'SELECT a.* FROM articles a WHERE ${where.sql} ORDER BY $order LIMIT ? OFFSET ?',
-      [...where.args, limit, offset],
-    );
+    final List<Map<String, Object?>> rows;
+    if (dedupe) {
+      // One row per duplicate group: the newest copy (SQLite returns the
+      // other columns from the row that has the MAX).
+      final order = switch (sort) {
+        'title' => 'a.title_lc ASC',
+        'random' => 'RANDOM()',
+        _ => 'newest DESC',
+      };
+      rows = await _d.rawQuery(
+        'SELECT a.*, MAX(a.added) AS newest FROM articles a WHERE ${where.sql} '
+        'GROUP BY $_group ORDER BY $order LIMIT ? OFFSET ?',
+        [...where.args, limit, offset],
+      );
+    } else {
+      final order = switch (sort) {
+        'title' => 'a.title_lc ASC',
+        'random' => 'RANDOM()',
+        _ => 'a.added DESC',
+      };
+      rows = await _d.rawQuery(
+        'SELECT a.* FROM articles a WHERE ${where.sql} ORDER BY $order LIMIT ? OFFSET ?',
+        [...where.args, limit, offset],
+      );
+    }
     final items = rows.map(_row).toList();
     final tags = await tagsForKeys([for (final a in items) a.key]);
     return [for (final a in items) a.withTags(tags[a.key] ?? const [])];
@@ -239,10 +272,12 @@ class AppDb {
     String query, {
     required Map<String, String> sources,
     List<Tag> excluded = const [],
+    bool dedupe = false,
   }) async {
     final where = buildWhere(parseQuery(query), sources: sources, excluded: excluded);
     final rows = await _d.rawQuery(
-        'SELECT COUNT(*) AS c FROM articles a WHERE ${where.sql}', where.args);
+        'SELECT COUNT(${dedupe ? 'DISTINCT $_group' : '*'}) AS c FROM articles a WHERE ${where.sql}',
+        where.args);
     return (rows.first['c'] as num?)?.toInt() ?? 0;
   }
 
@@ -282,4 +317,43 @@ class AppDb {
       'tags': (t.first['c'] as num?)?.toInt() ?? 0,
     };
   }
+}
+
+/// Rows with an empty duplicate key are never grouped.
+const String _group = "CASE WHEN a.dup = '' THEN a.key ELSE a.dup END";
+
+/// Fills the duplicate key of comics saved by older versions.
+Future<void> _fillDupKeys(DatabaseExecutor d) async {
+  final rows = await d.rawQuery('SELECT key, title FROM articles');
+  final langs = <String, List<Tag>>{};
+  for (final r in await d.rawQuery(
+      "SELECT article_key, ns, name FROM tags WHERE ns IN ('language', 'artist')")) {
+    (langs[r['article_key'] as String] ??= []).add(Tag(r['ns'] as String, r['name'] as String));
+  }
+  final batch = d.batch();
+  for (final r in rows) {
+    final key = r['key'] as String;
+    batch.rawUpdate('UPDATE articles SET dup = ? WHERE key = ?',
+        [dupKey(r['title'] as String, langs[key] ?? const []), key]);
+  }
+  await batch.commit(noResult: true);
+}
+
+/// Comics share this key when they're the same comic in the same language:
+/// the title without bracketed extras ("[Artist] Title (Parody) [English]"
+/// → "title") plus the language. Empty when the title is too short to tell.
+String dupKey(String title, List<Tag> tags) {
+  final core = coreTitle(title);
+  if (core.replaceAll(' ', '').length < 4) return '';
+  var lang = '';
+  for (final t in tags) {
+    if (t.ns == 'language' && t.name != 'translated' && t.name != 'rewrite') {
+      lang = t.name;
+      break;
+    }
+  }
+  // The artist, when known, keeps different comics with the same plain
+  // title ("Summer Vacation") apart.
+  final artists = [for (final t in tags) if (t.ns == 'artist') t.name]..sort();
+  return '$core|$lang|${artists.isEmpty ? '' : artists.first}';
 }

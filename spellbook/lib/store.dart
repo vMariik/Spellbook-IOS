@@ -105,6 +105,7 @@ class AppStore extends ChangeNotifier {
   bool pageAnimation = true; // viewer: animate page turns
   bool tapZones = true; // viewer: tap sides to turn pages (book view)
   bool translate = false; // viewer: translate pages to English
+  bool hideDuplicates = true; // one copy of a comic found on several sites
   bool comicsOnly = true; // skip picture sets (image sets, CG sets, cosplay, photo albums)
   int concurrency = 2;
   List<String> excludedTags = [];
@@ -147,6 +148,7 @@ class AppStore extends ChangeNotifier {
     pageAnimation = p.getBool('pageAnimation') ?? true;
     tapZones = p.getBool('tapZones') ?? true;
     comicsOnly = p.getBool('comicsOnly') ?? true;
+    hideDuplicates = p.getBool('hideDuplicates') ?? true;
     translate = p.getBool('translate') ?? false;
     concurrency = p.getInt('concurrency') ?? 2;
     excludedTags = p.getStringList('excludedTags') ?? [];
@@ -364,6 +366,8 @@ class AppStore extends ChangeNotifier {
         tapZones = v;
       case 'comicsOnly':
         comicsOnly = v;
+      case 'hideDuplicates':
+        hideDuplicates = v;
       case 'translate':
         translate = v;
     }

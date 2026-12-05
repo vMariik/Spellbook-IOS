@@ -48,4 +48,20 @@ void main() {
   test('count agrees', () async {
     expect(await db.searchCount('female:big_breasts female:glasses', sources: sources), 3);
   });
+  test('duplicates across sites collapse to one', () async {
+    var n = 5000;
+    const t = [Tag('artist', 'kemu'), Tag('language', 'english')];
+    await db.addListed([
+      a('d1', '[Kemu] Summer Days (Original) [English]', t),
+      a('d2', 'Summer Days', t, src: 'fox'),
+      a('d3', 'Summer Days', const [Tag('artist', 'kemu'), Tag('language', 'spanish')], src: 'fox'),
+      a('d4', 'Summer Days', const [Tag('artist', 'someone else'), Tag('language', 'english')], src: 'fox'),
+    ], order: () => n--);
+    final all = await db.search('summer', sources: sources);
+    final one = await db.search('summer', sources: sources, dedupe: true);
+    expect(all.length, 4);
+    expect(one.length, 3); // English kemu once, Spanish, other artist
+    expect(await db.searchCount('summer', sources: sources, dedupe: true), 3);
+    expect(one.first.title, '[Kemu] Summer Days (Original) [English]'); // newest copy
+  });
 }

@@ -9,6 +9,7 @@ import '../models.dart';
 import '../net.dart';
 import '../store.dart';
 import '../tags.dart';
+import '../versions.dart' show coreTitle;
 import '../query.dart';
 import '../widgets.dart';
 
@@ -88,7 +89,8 @@ class _HomeScreenState extends State<HomeScreen> {
     if (s.engine != 'eightmuses') {
       try {
         final r = await createEngine(s).listPage(null, 1).timeout(const Duration(seconds: 40));
-        items = r.items.where(_keep).take(24).toList();
+        final seen = <String>{};
+        items = r.items.where((a) => _keep(a) && seen.add(coreTitle(a.title))).take(24).toList();
       } on CloudflareException {
         error = 'Needs a browser check (Sources → tap the site → Verify).';
       } catch (e) {
@@ -98,7 +100,7 @@ class _HomeScreenState extends State<HomeScreen> {
     var live = items.isNotEmpty;
     if (items.isEmpty) {
       try {
-        items = await db.search('',
+        items = await db.search('', dedupe: store.hideDuplicates,
             sources: {s.id: s.name}, excluded: store.excludedTagList, sort: 'latest', limit: 24);
       } catch (_) {}
       live = false;
@@ -142,10 +144,17 @@ class HomeBody extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final featured = <Article>[
-      for (final r in rows)
-        if (r.items.isNotEmpty) r.items.first,
-    ];
+    // The newest comic of each site, skipping one already shown.
+    final featured = <Article>[];
+    final seen = <String>{};
+    for (final r in rows) {
+      for (final a in r.items) {
+        if (seen.add(coreTitle(a.title))) {
+          featured.add(a);
+          break;
+        }
+      }
+    }
     final anyLoading = rows.any((r) => r.loading);
 
     return Scaffold(

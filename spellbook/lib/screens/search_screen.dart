@@ -58,7 +58,7 @@ class _SearchScreenState extends State<SearchScreen> {
 
   void _onStoreChange() {
     // Re-run when sources are switched on/off or excluded tags change.
-    final sig = '${store.enabledSourceNames.keys.join(',')}|${store.excludedTags.join(' ')}|${store.sort}|${store.defaultTag}';
+    final sig = '${store.enabledSourceNames.keys.join(',')}|${store.excludedTags.join(' ')}|${store.sort}|${store.defaultTag}|${store.hideDuplicates}';
     if (sig != _storeSig) {
       _storeSig = sig;
       _run();
@@ -174,7 +174,7 @@ class _SearchScreenState extends State<SearchScreen> {
 
   Future<void> _run() async {
     _storeSig =
-        '${store.enabledSourceNames.keys.join(',')}|${store.excludedTags.join(' ')}|${store.sort}|${store.defaultTag}';
+        '${store.enabledSourceNames.keys.join(',')}|${store.excludedTags.join(' ')}|${store.sort}|${store.defaultTag}|${store.hideDuplicates}';
     final gen = ++_generation;
     setState(() {
       _items.clear();
@@ -196,6 +196,7 @@ class _SearchScreenState extends State<SearchScreen> {
   Future<void> _count(int gen) async {
     try {
       final total = await db.searchCount(store.effectiveQuery(_query),
+          dedupe: store.hideDuplicates,
           sources: _sources, excluded: store.excludedTagList);
       if (gen == _generation && mounted) setState(() => _total = total);
     } catch (_) {}
@@ -205,6 +206,7 @@ class _SearchScreenState extends State<SearchScreen> {
   Future<void> _reload(int gen, int count) async {
     await _count(gen);
     final page = await db.search(
+      dedupe: store.hideDuplicates,
       store.effectiveQuery(_query),
       sources: _sources,
       excluded: store.excludedTagList,
@@ -271,6 +273,7 @@ class _SearchScreenState extends State<SearchScreen> {
     setState(() => _loading = true);
     try {
       final page = await db.search(
+      dedupe: store.hideDuplicates,
         store.effectiveQuery(_query),
         sources: _sources,
         excluded: store.excludedTagList,
