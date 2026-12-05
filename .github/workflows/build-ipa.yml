@@ -1,16 +1,65 @@
-.dart_tool/
-.packages
-build/
-.flutter-plugins
-.flutter-plugins-dependencies
-*.iml
-.idea/
-.vscode/
-local.properties
-android/.gradle/
-android/app/debug/
-android/app/profile/
-android/app/release/
-android/key.properties
-*.jks
-*.keystore
+name: Build iPhone IPA (unsigned)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+
+jobs:
+  ipa:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Find project folder
+        run: |
+          f=$(find . -name pubspec.yaml -not -path '*/.*' | head -1)
+          if [ -z "$f" ]; then echo "::error::pubspec.yaml not found"; exit 1; fi
+          echo "PROJECT_DIR=$(dirname "$f")" >> "$GITHUB_ENV"
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Generate iOS project
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          flutter config --enable-swift-package-manager
+          flutter create . --platforms ios --org com.folioreader --project-name folio_reader
+          if [ -f test/widget_test.dart ] && grep -q "MyApp" test/widget_test.dart; then rm test/widget_test.dart; fi
+          P=ios/Runner/Info.plist
+          /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName Spellbook" $P || /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string Spellbook" $P
+          /usr/libexec/PlistBuddy -c "Set :CFBundleName Spellbook" $P || true
+          /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity dict" $P || true
+          /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity:NSAllowsArbitraryLoads bool true" $P || true
+          sed -i '' 's/IPHONEOS_DEPLOYMENT_TARGET = [0-9.]*;/IPHONEOS_DEPLOYMENT_TARGET = 15.5;/g' ios/Runner.xcodeproj/project.pbxproj
+          for f in ios/Flutter/Release.xcconfig ios/Flutter/Debug.xcconfig; do
+            echo 'OTHER_LDFLAGS = $(inherited) -ObjC -all_load' >> "$f"
+          done
+          if [ -f ios/Podfile ]; then sed -i '' "s/^# platform :ios.*/platform :ios, '15.5'/" ios/Podfile; fi
+
+      - name: Get packages
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: flutter pub get
+
+      - name: Build (no signing)
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: flutter build ios --release --no-codesign
+
+      - name: Package IPA
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          APP=build/ios/iphoneos/Runner.app
+          for B in LatinOCRResources.bundle MLKitTranslate_resource.bundle MLKitXenoResources.bundle; do
+            curl -fsL -o /tmp/$B.zip "https://github.com/d-date/google-mlkit-swiftpm/releases/download/9.0.3/$B.zip" \
+              && unzip -q -o /tmp/$B.zip -d "$APP" || echo "::warning::$B not added"
+          done
+          rm -rf Payload && mkdir Payload && cp -R "$APP" Payload/
+          zip -qry Spellbook.ipa Payload
+          ls -la Spellbook.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: spellbook-ipa
+          path: ${{ env.PROJECT_DIR }}/Spellbook.ipa
