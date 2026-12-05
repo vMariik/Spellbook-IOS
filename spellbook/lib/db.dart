@@ -1,3 +1,7 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
 
@@ -17,6 +21,15 @@ class SourceCounts {
 
 String _esc(String s) => s.replaceAll(r'\', r'\\').replaceAll('%', r'\%');
 
+/// Searches count at most this many results (an exact count of hundreds of
+/// thousands of comics takes longer than the search itself).
+const int countCap = 10000;
+
+/// Schema (built for millions of comics):
+/// * articles: one row per comic, `id` is its number; `lang` its reading
+///   language ('' when the site doesn't say).
+/// * tag_names: one row per distinct tag, with how many comics have it.
+/// * article_tags: (comic id, tag id) pairs, stored compactly.
 class AppDb {
   Database? _db;
 
@@ -26,64 +39,96 @@ class AppDb {
     return d;
   }
 
+  /// Progress of moving an older library into the new format (null when
+  /// there's nothing to move, 0..1 while it runs).
+  final ValueNotifier<double?> upgrade = ValueNotifier(null);
+
+  final Map<String, int> _tids = {};
+
+  Future<String> get _oldPath async => p.join(await getDatabasesPath(), 'folio_index.db');
+
   Future<void> open() async {
-    final path = p.join(await getDatabasesPath(), 'folio_index.db');
-    _db = await openDatabase(
-      path,
-      version: 4,
-      onUpgrade: (d, from, to) async {
-        if (from < 2) {
-          // Violet's namespaces: mixed/other → tag; "artist cg" → artistcg.
-          await d.execute("UPDATE OR IGNORE tags SET ns = 'tag' WHERE ns IN ('mixed', 'other')");
-          await d.execute("DELETE FROM tags WHERE ns IN ('mixed', 'other')");
-          await d.execute("UPDATE OR IGNORE tags SET name = REPLACE(name, ' ', '') WHERE ns = 'type'");
-        }
-        if (from < 3) {
-          // One reading language per comic (HentaiFox tags nearly everything
-          // "english" too).
-          final rows = await d.rawQuery(
-              "SELECT article_key FROM tags WHERE ns = 'language' GROUP BY article_key HAVING COUNT(*) > 1");
-          for (final r in rows) {
-            final key = r['article_key'] as String;
-            final title = (await d.rawQuery('SELECT title FROM articles WHERE key = ?', [key]))
-                    .firstOrNull?['title'] as String? ??
-                '';
-            final tags = [
-              for (final t in await d.rawQuery('SELECT ns, name FROM tags WHERE article_key = ?', [key]))
-                Tag(t['ns'] as String, t['name'] as String),
-            ];
-            final keep = keepReadingLanguage(tags, title);
-            for (final t in tags) {
-              if (t.ns == 'language' && !keep.contains(t)) {
-                await d.rawDelete(
-                    "DELETE FROM tags WHERE article_key = ? AND ns = 'language' AND name = ?", [key, t.name]);
-              }
-            }
-          }
-        }
-        if (from < 4) {
-          await d.execute("ALTER TABLE articles ADD COLUMN dup TEXT NOT NULL DEFAULT ''");
-          await d.execute('CREATE INDEX idx_articles_dup ON articles(dup)');
-          await _fillDupKeys(d);
-        }
-      },
-      onCreate: (d, v) async {
-        await d.execute('CREATE TABLE articles('
-            'key TEXT PRIMARY KEY, source_id TEXT NOT NULL, url TEXT NOT NULL, '
-            'title TEXT NOT NULL, title_lc TEXT NOT NULL, cover TEXT NOT NULL DEFAULT \'\', '
-            'detail INTEGER NOT NULL DEFAULT 0, added INTEGER NOT NULL, '
-            "dup TEXT NOT NULL DEFAULT '')");
-        await d.execute('CREATE INDEX idx_articles_dup ON articles(dup)');
-        await d.execute('CREATE INDEX idx_articles_source ON articles(source_id, detail)');
-        await d.execute('CREATE INDEX idx_articles_added ON articles(added)');
-        await d.execute('CREATE TABLE tags('
-            'article_key TEXT NOT NULL, ns TEXT NOT NULL, name TEXT NOT NULL, '
-            'PRIMARY KEY(article_key, ns, name))');
-        await d.execute('CREATE INDEX idx_tags_name ON tags(ns, name)');
-        await d.execute('CREATE INDEX idx_tags_plain ON tags(name)');
-      },
-    );
+    final path = p.join(await getDatabasesPath(), 'spellbook_v5.db');
+    _db = await openDatabase(path, version: 1, onCreate: (d, v) => createSchema(d));
+    if (File(await _oldPath).existsSync()) upgrade.value = 0;
   }
+
+  static Future<void> createSchema(DatabaseExecutor d) async {
+    await d.execute('CREATE TABLE articles('
+        'id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE, source_id TEXT NOT NULL, url TEXT NOT NULL, '
+        "title TEXT NOT NULL, title_lc TEXT NOT NULL, cover TEXT NOT NULL DEFAULT '', "
+        'detail INTEGER NOT NULL DEFAULT 0, added INTEGER NOT NULL, '
+        "dup TEXT NOT NULL DEFAULT '', lang TEXT NOT NULL DEFAULT '')");
+    await d.execute('CREATE INDEX idx_articles_added ON articles(added)');
+    await d.execute('CREATE INDEX idx_articles_source ON articles(source_id, detail)');
+    await d.execute('CREATE INDEX idx_articles_dup ON articles(dup, added)');
+    await d.execute('CREATE INDEX idx_articles_title ON articles(title_lc)');
+    await d.execute('CREATE TABLE tag_names('
+        'id INTEGER PRIMARY KEY, ns TEXT NOT NULL, name TEXT NOT NULL, cnt INTEGER NOT NULL DEFAULT 0, '
+        'UNIQUE(ns, name))');
+    await d.execute('CREATE INDEX idx_tag_names_name ON tag_names(name)');
+    await d.execute('CREATE TABLE article_tags(aid INTEGER NOT NULL, tid INTEGER NOT NULL, '
+        'PRIMARY KEY(aid, tid)) WITHOUT ROWID');
+    await d.execute('CREATE INDEX idx_article_tags_tid ON article_tags(tid, aid)');
+  }
+
+  /// Moves a library saved by Spellbook 2.11 or older into the new format,
+  /// a slice at a time so the app stays usable. Safe to interrupt: it
+  /// carries on next time.
+  Future<void> upgradeOldLibrary() async {
+    final old = await _oldPath;
+    if (!File(old).existsSync()) {
+      upgrade.value = null;
+      return;
+    }
+    upgrade.value = 0;
+    await _d.execute('ATTACH DATABASE ? AS old', [old]);
+    try {
+      final cols = [for (final r in await _d.rawQuery('PRAGMA old.table_info(articles)')) r['name']];
+      final hasDup = cols.contains('dup');
+      final total = ((await _d.rawQuery('SELECT MAX(rowid) AS m FROM old.articles')).first['m'] as int?) ?? 0;
+      await _d.execute('INSERT OR IGNORE INTO tag_names(ns, name) SELECT DISTINCT ns, name FROM old.tags');
+      const step = 5000;
+      for (var from = 0; from <= total; from += step) {
+        await _d.transaction((txn) async {
+          await txn.execute(
+            'INSERT OR IGNORE INTO articles(key, source_id, url, title, title_lc, cover, detail, added, dup) '
+            'SELECT key, source_id, url, title, title_lc, cover, detail, added, ${hasDup ? 'dup' : "''"} '
+            'FROM old.articles WHERE rowid > ? AND rowid <= ?',
+            [from, from + step],
+          );
+          await txn.execute(
+            'INSERT OR IGNORE INTO article_tags(aid, tid) '
+            'SELECT a.id, tn.id FROM old.articles o '
+            'JOIN old.tags t ON t.article_key = o.key '
+            'JOIN articles a ON a.key = o.key '
+            'JOIN tag_names tn ON tn.ns = t.ns AND tn.name = t.name '
+            'WHERE o.rowid > ? AND o.rowid <= ?',
+            [from, from + step],
+          );
+        });
+        upgrade.value = total == 0 ? 1 : ((from + step) / total).clamp(0, 1).toDouble();
+        await Future<void>.delayed(Duration.zero);
+      }
+      await _fillLanguages();
+      await recountTags();
+    } finally {
+      await _d.execute('DETACH DATABASE old');
+    }
+    for (final suffix in ['', '-journal', '-wal', '-shm']) {
+      final f = File('$old$suffix');
+      if (f.existsSync()) f.deleteSync();
+    }
+    upgrade.value = null;
+  }
+
+  Future<void> _fillLanguages() => _d.execute(
+      "UPDATE articles SET lang = COALESCE((SELECT tn.name FROM article_tags at JOIN tag_names tn ON tn.id = at.tid "
+      "WHERE at.aid = articles.id AND tn.ns = 'language' AND tn.name NOT IN ('translated', 'rewrite') LIMIT 1), '')");
+
+  /// Refreshes how many comics have each tag (for autocomplete).
+  Future<void> recountTags() => _d.execute(
+      'UPDATE tag_names SET cnt = (SELECT COUNT(*) FROM article_tags WHERE tid = tag_names.id)');
 
   Article _row(Map<String, Object?> r) => Article(
         sourceId: r['source_id'] as String,
@@ -91,6 +136,25 @@ class AppDb {
         title: r['title'] as String,
         cover: (r['cover'] as String?) ?? '',
       );
+
+  Future<int> _tid(DatabaseExecutor txn, Tag t) async {
+    final k = '${t.ns}\u0000${t.name}';
+    final have = _tids[k];
+    if (have != null) return have;
+    await txn.rawInsert('INSERT OR IGNORE INTO tag_names(ns, name) VALUES(?, ?)', [t.ns, t.name]);
+    final id = (await txn.rawQuery('SELECT id FROM tag_names WHERE ns = ? AND name = ?', [t.ns, t.name]))
+        .first['id'] as int;
+    if (_tids.length > 50000) _tids.clear();
+    _tids[k] = id;
+    return id;
+  }
+
+  static String _langOf(List<Tag> tags) {
+    for (final t in tags) {
+      if (t.ns == 'language' && t.name != 'translated' && t.name != 'rewrite') return t.name;
+    }
+    return '';
+  }
 
   /// Saves comics found on a list page. Returns how many were new.
   /// [order] gives each new comic a sort value (higher = newer).
@@ -102,34 +166,28 @@ class AppDb {
     return _d.transaction((txn) async {
       var added = 0;
       for (final a in items) {
-        final existing = await txn.rawQuery(
-            'SELECT cover FROM articles WHERE key = ?', [a.key]);
+        final tags = violetTags(a.tags);
+        final existing = await txn.rawQuery('SELECT id, cover FROM articles WHERE key = ?', [a.key]);
+        int id;
         if (existing.isEmpty) {
-          await txn.rawInsert(
-            'INSERT INTO articles(key, source_id, url, title, title_lc, cover, detail, added, dup) '
-            'VALUES(?,?,?,?,?,?,?,?,?)',
+          id = await txn.rawInsert(
+            'INSERT INTO articles(key, source_id, url, title, title_lc, cover, detail, added, dup, lang) '
+            'VALUES(?,?,?,?,?,?,?,?,?,?)',
             [
-              a.key,
-              a.sourceId,
-              a.url,
-              a.title,
-              a.title.toLowerCase(),
-              a.cover,
-              detailDone ? 1 : 0,
-              order(),
-              dupKey(a.title, violetTags(a.tags)),
+              a.key, a.sourceId, a.url, a.title, a.title.toLowerCase(), a.cover,
+              detailDone ? 1 : 0, order(), dupKey(a.title, tags), _langOf(tags),
             ],
           );
           added++;
-        } else if (((existing.first['cover'] as String?) ?? '').isEmpty &&
-            a.cover.isNotEmpty) {
-          await txn.rawUpdate(
-              'UPDATE articles SET cover = ? WHERE key = ?', [a.cover, a.key]);
+        } else {
+          id = existing.first['id'] as int;
+          if (((existing.first['cover'] as String?) ?? '').isEmpty && a.cover.isNotEmpty) {
+            await txn.rawUpdate('UPDATE articles SET cover = ? WHERE id = ?', [a.cover, id]);
+          }
         }
-        for (final t in violetTags(a.tags)) {
+        for (final t in tags) {
           await txn.rawInsert(
-              'INSERT OR IGNORE INTO tags(article_key, ns, name) VALUES(?,?,?)',
-              [a.key, t.ns, t.name]);
+              'INSERT OR IGNORE INTO article_tags(aid, tid) VALUES(?, ?)', [id, await _tid(txn, t)]);
         }
       }
       return added;
@@ -139,28 +197,27 @@ class AppDb {
   /// Stores the full tag list from a comic's page.
   Future<void> saveDetail(String key, List<Tag> tags) {
     return _d.transaction((txn) async {
+      final row = await txn.rawQuery('SELECT id, title FROM articles WHERE key = ?', [key]);
+      if (row.isEmpty) return;
+      final id = row.first['id'] as int;
       final clean = violetTags(tags);
       if (clean.isNotEmpty) {
         // Character tags may come from a site's character pages rather than
         // the comic's own page (MultPorn): keep them unless replaced.
         await txn.rawDelete(
             clean.any((t) => t.ns == 'character')
-                ? 'DELETE FROM tags WHERE article_key = ?'
-                : "DELETE FROM tags WHERE article_key = ? AND ns != 'character'",
-            [key]);
+                ? 'DELETE FROM article_tags WHERE aid = ?'
+                : "DELETE FROM article_tags WHERE aid = ? AND tid NOT IN "
+                    "(SELECT id FROM tag_names WHERE ns = 'character')",
+            [id]);
         for (final t in clean) {
           await txn.rawInsert(
-              'INSERT OR IGNORE INTO tags(article_key, ns, name) VALUES(?,?,?)',
-              [key, t.ns, t.name]);
+              'INSERT OR IGNORE INTO article_tags(aid, tid) VALUES(?, ?)', [id, await _tid(txn, t)]);
         }
-      }
-      await txn.rawUpdate('UPDATE articles SET detail = 1 WHERE key = ?', [key]);
-      if (clean.isNotEmpty) {
-        final row = await txn.rawQuery('SELECT title FROM articles WHERE key = ?', [key]);
-        final title = row.firstOrNull?['title'] as String?;
-        if (title != null) {
-          await txn.rawUpdate('UPDATE articles SET dup = ? WHERE key = ?', [dupKey(title, clean), key]);
-        }
+        await txn.rawUpdate('UPDATE articles SET detail = 1, dup = ?, lang = ? WHERE id = ?',
+            [dupKey(row.first['title'] as String, clean), _langOf(clean), id]);
+      } else {
+        await txn.rawUpdate('UPDATE articles SET detail = 1 WHERE id = ?', [id]);
       }
     });
   }
@@ -184,19 +241,15 @@ class AppDb {
         'FROM articles WHERE source_id = ?',
         [sourceId]);
     final r = rows.first;
-    return SourceCounts(
-        (r['total'] as num?)?.toInt() ?? 0, (r['done'] as num?)?.toInt() ?? 0);
+    return SourceCounts((r['total'] as num?)?.toInt() ?? 0, (r['done'] as num?)?.toInt() ?? 0);
   }
 
   /// The newest row so far: a search limited to rows up to it stays the
   /// same while indexing adds more, so scrolling never jumps.
   Future<int> lastRow() async {
-    final r = await _d.rawQuery('SELECT MAX(rowid) AS m FROM articles');
+    final r = await _d.rawQuery('SELECT MAX(id) AS m FROM articles');
     return (r.first['m'] as int?) ?? 0;
   }
-
-  SqlWhere _cut(SqlWhere w, int? upTo) =>
-      upTo == null ? w : SqlWhere('(${w.sql}) AND a.rowid <= ?', [...w.args, upTo]);
 
   Future<int> maxOrder() async {
     final rows = await _d.rawQuery('SELECT MAX(added) AS m FROM articles');
@@ -204,21 +257,20 @@ class AppDb {
   }
 
   /// Merges a pack (see packs.dart) into the index of [sourceId]. Its comics
-  /// go above everything already indexed, in the site's order. Returns how
-  /// many were new.
+  /// go above everything already indexed, in the site's order; its tags
+  /// replace what an earlier on-phone index saved. Returns how many were new.
   Future<int> importPack(String sourceId, String path) async {
-    final before = (await _d.rawQuery('SELECT COUNT(*) AS c FROM articles WHERE source_id = ?', [sourceId]))
-        .first['c'] as int;
+    final before = (await counts(sourceId)).total;
     final top = await maxOrder();
     await _d.execute('ATTACH DATABASE ? AS pack', [path]);
     try {
       final maxOrd = ((await _d.rawQuery('SELECT MAX(ord) AS m FROM pack.articles')).first['m'] as int?) ?? 0;
       final base = top + maxOrd + 1000;
       await _d.transaction((txn) async {
-        // The pack's tags are the complete ones: they replace what an earlier
-        // on-phone index saved for the same comics.
+        await txn.execute('INSERT OR IGNORE INTO tag_names(ns, name) SELECT DISTINCT ns, name FROM pack.tags');
         await txn.execute(
-          "DELETE FROM tags WHERE article_key IN (SELECT ? || '::' || url FROM pack.articles)",
+          "DELETE FROM article_tags WHERE aid IN (SELECT id FROM articles WHERE key IN "
+          "(SELECT ? || '::' || url FROM pack.articles))",
           [sourceId],
         );
         await txn.execute(
@@ -226,51 +278,128 @@ class AppDb {
           "SELECT ? || '::' || url, ?, url, title, title_lc, cover, detail, ? - ord, dup FROM pack.articles",
           [sourceId, sourceId, base],
         );
+        await txn.execute('DROP TABLE IF EXISTS temp.pack_ids');
         await txn.execute(
-          "INSERT OR IGNORE INTO tags(article_key, ns, name) SELECT ? || '::' || url, ns, name FROM pack.tags",
+          "CREATE TEMP TABLE pack_ids AS SELECT p.url AS url, a.id AS id FROM pack.articles p "
+          "JOIN articles a ON a.key = ? || '::' || p.url",
           [sourceId],
         );
+        await txn.execute('CREATE INDEX temp.idx_pack_ids ON pack_ids(url)');
+        await txn.execute(
+          'INSERT OR IGNORE INTO article_tags(aid, tid) '
+          'SELECT m.id, tn.id FROM pack.tags t JOIN pack_ids m ON m.url = t.url '
+          'JOIN tag_names tn ON tn.ns = t.ns AND tn.name = t.name',
+        );
+        await txn.execute(
+          "UPDATE articles SET lang = COALESCE((SELECT t.name FROM pack.tags t WHERE t.url = articles.url "
+          "AND t.ns = 'language' AND t.name NOT IN ('translated', 'rewrite') LIMIT 1), '') "
+          'WHERE id IN (SELECT id FROM pack_ids)',
+        );
+        await txn.execute('DROP TABLE temp.pack_ids');
       });
     } finally {
       await _d.execute('DETACH DATABASE pack');
     }
-    final after = (await _d.rawQuery('SELECT COUNT(*) AS c FROM articles WHERE source_id = ?', [sourceId]))
-        .first['c'] as int;
-    return after - before;
+    _tids.clear();
+    await recountTags();
+    return (await counts(sourceId)).total - before;
   }
 
   Future<void> deleteSource(String sourceId) => _d.transaction((txn) async {
         await txn.rawDelete(
-            'DELETE FROM tags WHERE article_key IN (SELECT key FROM articles WHERE source_id = ?)',
-            [sourceId]);
+            'DELETE FROM article_tags WHERE aid IN (SELECT id FROM articles WHERE source_id = ?)', [sourceId]);
         await txn.rawDelete('DELETE FROM articles WHERE source_id = ?', [sourceId]);
       });
 
   Future<void> clearAll() => _d.transaction((txn) async {
-        await txn.rawDelete('DELETE FROM tags');
+        await txn.rawDelete('DELETE FROM article_tags');
         await txn.rawDelete('DELETE FROM articles');
+        await txn.rawDelete('DELETE FROM tag_names');
+        _tids.clear();
       });
 
   Future<List<Tag>> tagsFor(String key) async {
     final rows = await _d.rawQuery(
-        'SELECT ns, name FROM tags WHERE article_key = ? ORDER BY ns, name', [key]);
+        'SELECT tn.ns, tn.name FROM articles a JOIN article_tags at ON at.aid = a.id '
+        'JOIN tag_names tn ON tn.id = at.tid WHERE a.key = ? ORDER BY tn.ns, tn.name',
+        [key]);
     return [for (final r in rows) Tag(r['ns'] as String, r['name'] as String)];
   }
 
-  Future<Map<String, List<Tag>>> tagsForKeys(List<String> keys) async {
-    final out = <String, List<Tag>>{};
-    for (var i = 0; i < keys.length; i += 400) {
-      final chunk = keys.sublist(i, i + 400 > keys.length ? keys.length : i + 400);
+  Future<Map<int, List<Tag>>> _tagsForIds(List<int> ids) async {
+    final out = <int, List<Tag>>{};
+    for (var i = 0; i < ids.length; i += 400) {
+      final chunk = ids.sublist(i, i + 400 > ids.length ? ids.length : i + 400);
       final rows = await _d.rawQuery(
-          'SELECT article_key, ns, name FROM tags WHERE article_key IN '
-          '(${List.filled(chunk.length, '?').join(',')})',
-          chunk);
+          'SELECT at.aid, tn.ns, tn.name FROM article_tags at JOIN tag_names tn ON tn.id = at.tid '
+          'WHERE at.aid IN (${chunk.join(',')})');
       for (final r in rows) {
-        (out[r['article_key'] as String] ??= <Tag>[])
-            .add(Tag(r['ns'] as String, r['name'] as String));
+        (out[r['aid'] as int] ??= <Tag>[]).add(Tag(r['ns'] as String, r['name'] as String));
       }
     }
     return out;
+  }
+
+  /// The search's WHERE clause plus the duplicate filter and the cutoff.
+  final Map<String, int> _tagCounts = {};
+  DateTime _tagCountsAt = DateTime(2000);
+
+  /// How many comics have each tag the search uses (to pick the faster
+  /// way to look it up).
+  Future<void> _countTags(List<QueryTerm> terms, List<Tag> excluded) async {
+    if (DateTime.now().difference(_tagCountsAt).inMinutes > 5) {
+      _tagCounts.clear();
+      _tagCountsAt = DateTime.now();
+    }
+    final wanted = <(String, String)>[
+      for (final t in terms)
+        if (t.ns != null && t.ns != 'source' && t.ns != 'language') (t.ns!, t.value),
+      for (final t in excluded) (t.ns, t.name),
+    ];
+    for (final (ns, name) in wanted) {
+      final k = '$ns:$name';
+      if (_tagCounts.containsKey(k)) continue;
+      final nss = tagNamespacesFor(ns);
+      final r = await _d.rawQuery(
+          'SELECT COALESCE(SUM(cnt), 0) AS c FROM tag_names WHERE ns IN (${List.filled(nss.length, '?').join(',')}) '
+          'AND name = ?',
+          [...nss, name]);
+      _tagCounts[k] = (r.first['c'] as num).toInt();
+    }
+  }
+
+  /// [forCount]: counting has to visit every match, so it starts from the
+  /// comics that have the wanted tags; showing a page walks comics newest
+  /// first and stops early, so common tags are checked comic by comic.
+  Future<SqlWhere> _where(String query, Map<String, String> sources, List<Tag> excluded, bool dedupe,
+      int? upTo, {bool forCount = false, int? after}) async {
+    final terms = parseQuery(query);
+    await _countTags(terms, excluded);
+    final w = buildWhere(terms,
+        sources: sources,
+        excluded: excluded,
+        perRow: (ns, name, exclude) =>
+            forCount ? exclude : (_tagCounts['$ns:$name'] ?? 0) > 5000);
+    var sql = w.sql;
+    final args = [...w.args];
+    if (upTo != null) {
+      sql = '($sql) AND a.id <= ?';
+      args.add(upTo);
+    }
+    if (after != null) {
+      sql = '($sql) AND a.id > ?';
+      args.add(after);
+    }
+    if (dedupe && sources.isNotEmpty) {
+      // Hide a comic when a newer copy of it (same duplicate key) is on one
+      // of the sites being searched.
+      sql = "($sql) AND NOT (a.dup <> '' AND EXISTS (SELECT 1 FROM articles b WHERE b.dup = a.dup "
+          'AND b.added > a.added AND b.source_id IN (${List.filled(sources.length, '?').join(',')})'
+          '${upTo != null ? ' AND b.id <= ?' : ''}))';
+      args.addAll(sources.keys);
+      if (upTo != null) args.add(upTo);
+    }
+    return SqlWhere(sql, args);
   }
 
   /// Runs a search. [sort] is `latest`, `title` or `random`.
@@ -284,47 +413,50 @@ class AppDb {
     bool dedupe = false,
     int? upTo,
   }) async {
-    final where = _cut(buildWhere(parseQuery(query), sources: sources, excluded: excluded), upTo);
+    final where = await _where(query, sources, excluded, dedupe, upTo);
     final List<Map<String, Object?>> rows;
-    if (dedupe) {
-      // One row per duplicate group: the newest copy (SQLite returns the
-      // other columns from the row that has the MAX).
-      final order = switch (sort) {
-        'title' => 'a.title_lc ASC',
-        'random' => 'RANDOM()',
-        _ => 'newest DESC',
-      };
-      rows = await _d.rawQuery(
-        'SELECT a.*, MAX(a.added) AS newest FROM articles a WHERE ${where.sql} '
-        'GROUP BY $_group ORDER BY $order LIMIT ? OFFSET ?',
-        [...where.args, limit, offset],
-      );
+    if (sort == 'random') {
+      // Random picks without sorting the whole table: start at a random id.
+      final max = await lastRow();
+      final start = max == 0 ? 0 : (DateTime.now().microsecondsSinceEpoch % max);
+      rows = [
+        ...await _d.rawQuery(
+            'SELECT a.* FROM articles a WHERE (${where.sql}) AND a.id >= ? LIMIT ?', [...where.args, start, limit]),
+      ];
+      if (rows.length < limit) {
+        rows.addAll(await _d.rawQuery('SELECT a.* FROM articles a WHERE (${where.sql}) AND a.id < ? LIMIT ?',
+            [...where.args, start, limit - rows.length]));
+      }
+      rows.shuffle();
     } else {
-      final order = switch (sort) {
-        'title' => 'a.title_lc ASC',
-        'random' => 'RANDOM()',
-        _ => 'a.added DESC',
-      };
+      final order = sort == 'title' ? 'a.title_lc ASC' : 'a.added DESC';
+      // "+" stops SQLite from picking the site index here: walking the
+      // sort-order index and stopping after one page is far faster than
+      // sorting every comic of the site.
+      final sql = where.sql.replaceFirst('a.source_id IN', '+a.source_id IN');
       rows = await _d.rawQuery(
-        'SELECT a.* FROM articles a WHERE ${where.sql} ORDER BY $order LIMIT ? OFFSET ?',
+        'SELECT a.* FROM articles a WHERE $sql ORDER BY $order LIMIT ? OFFSET ?',
         [...where.args, limit, offset],
       );
     }
-    final items = rows.map(_row).toList();
-    final tags = await tagsForKeys([for (final a in items) a.key]);
-    return [for (final a in items) a.withTags(tags[a.key] ?? const [])];
+    final ids = [for (final r in rows) r['id'] as int];
+    final tags = await _tagsForIds(ids);
+    return [for (final r in rows) _row(r).withTags(tags[r['id'] as int] ?? const [])];
   }
 
+  /// How many comics match, up to [countCap] (then countCap + 1).
   Future<int> searchCount(
     String query, {
     required Map<String, String> sources,
     List<Tag> excluded = const [],
     bool dedupe = false,
     int? upTo,
+    int? after,
   }) async {
-    final where = _cut(buildWhere(parseQuery(query), sources: sources, excluded: excluded), upTo);
+    final where = await _where(query, sources, excluded, dedupe, upTo, forCount: true, after: after);
+    final sql = where.sql.replaceFirst('a.source_id IN', '+a.source_id IN');
     final rows = await _d.rawQuery(
-        'SELECT COUNT(${dedupe ? 'DISTINCT $_group' : '*'}) AS c FROM articles a WHERE ${where.sql}',
+        'SELECT COUNT(*) AS c FROM (SELECT 1 FROM articles a WHERE $sql LIMIT ${countCap + 1})',
         where.args);
     return (rows.first['c'] as num?)?.toInt() ?? 0;
   }
@@ -333,9 +465,9 @@ class AppDb {
   Future<List<TagCount>> suggest(String text, {String? ns, int limit = 40}) async {
     final t = text.replaceAll('_', ' ').toLowerCase();
     final args = <Object?>[];
-    var where = '1';
+    var where = 'cnt > 0';
     if (t.isNotEmpty) {
-      where = "name LIKE ? ESCAPE '\\'";
+      where += " AND name LIKE ? ESCAPE '\\'";
       args.add('%${_esc(t)}%');
     }
     if (ns != null && ns.isNotEmpty) {
@@ -343,48 +475,26 @@ class AppDb {
       args.add(ns);
     }
     final prefixRank = t.isEmpty ? '0' : "CASE WHEN name LIKE ? ESCAPE '\\' THEN 1 ELSE 0 END";
-    final rankArgs = t.isEmpty
-        ? const <Object?>[]
-        : ['${_esc(t)}%'];
+    final rankArgs = t.isEmpty ? const <Object?>[] : ['${_esc(t)}%'];
     final rows = await _d.rawQuery(
-      'SELECT ns, name, COUNT(*) AS c, $prefixRank AS pr FROM tags WHERE $where '
-      'GROUP BY ns, name ORDER BY pr DESC, c DESC LIMIT ?',
+      'SELECT ns, name, cnt, $prefixRank AS pr FROM tag_names WHERE $where '
+      'ORDER BY pr DESC, cnt DESC LIMIT ?',
       [...rankArgs, ...args, limit],
     );
     return [
       for (final r in rows)
-        TagCount(Tag(r['ns'] as String, r['name'] as String), (r['c'] as num).toInt()),
+        TagCount(Tag(r['ns'] as String, r['name'] as String), (r['cnt'] as num).toInt()),
     ];
   }
 
   Future<Map<String, int>> totals() async {
     final a = await _d.rawQuery('SELECT COUNT(*) AS c FROM articles');
-    final t = await _d.rawQuery('SELECT COUNT(DISTINCT ns || \':\' || name) AS c FROM tags');
+    final t = await _d.rawQuery('SELECT COUNT(*) AS c FROM tag_names WHERE cnt > 0');
     return {
       'articles': (a.first['c'] as num?)?.toInt() ?? 0,
       'tags': (t.first['c'] as num?)?.toInt() ?? 0,
     };
   }
-}
-
-/// Rows with an empty duplicate key are never grouped.
-const String _group = "CASE WHEN a.dup = '' THEN a.key ELSE a.dup END";
-
-/// Fills the duplicate key of comics saved by older versions.
-Future<void> _fillDupKeys(DatabaseExecutor d) async {
-  final rows = await d.rawQuery('SELECT key, title FROM articles');
-  final langs = <String, List<Tag>>{};
-  for (final r in await d.rawQuery(
-      "SELECT article_key, ns, name FROM tags WHERE ns IN ('language', 'artist')")) {
-    (langs[r['article_key'] as String] ??= []).add(Tag(r['ns'] as String, r['name'] as String));
-  }
-  final batch = d.batch();
-  for (final r in rows) {
-    final key = r['key'] as String;
-    batch.rawUpdate('UPDATE articles SET dup = ? WHERE key = ?',
-        [dupKey(r['title'] as String, langs[key] ?? const []), key]);
-  }
-  await batch.commit(noResult: true);
 }
 
 /// Comics share this key when they're the same comic in the same language:

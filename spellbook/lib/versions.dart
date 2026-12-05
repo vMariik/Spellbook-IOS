@@ -60,12 +60,28 @@ String languageOf(List<Tag> tags) {
   return 'unknown';
 }
 
+/// Recent related-comic searches, so opening a comic runs each only once
+/// (versions and volumes use the same ones).
+final Map<String, (DateTime, List<Article>)> _related = {};
+
+Future<List<Article>> _relatedSearch(String q) async {
+  final have = _related[q];
+  if (have != null && DateTime.now().difference(have.$1).inSeconds < 20) return have.$2;
+  final r = await db.search(q, sources: store.enabledSourceNames, limit: 200);
+  if (_related.length > 40) _related.clear();
+  _related[q] = (DateTime.now(), r);
+  return r;
+}
+
+/// Forgets cached related searches (after new comics were saved).
+void forgetRelated() => _related.clear();
+
 /// Versions of [a] found in the local index, by language.
 Future<Map<String, List<Article>>> localVersions(Article a, List<Tag> tags) async {
   final queries = _queries(a, tags);
   final found = <String, Article>{};
   for (final q in queries) {
-    final results = await db.search(q, sources: store.enabledSourceNames, limit: 400);
+    final results = await _relatedSearch(q);
     for (final r in results) {
       if (r.key != a.key && sameComic(a.title, r.title)) found[r.key] = r;
     }
@@ -106,6 +122,7 @@ Future<Map<String, List<Article>>> siteVersions(Article a, List<Tag> tags) async
         } catch (_) {}
       }(),
   ]);
+  forgetRelated();
   return localVersions(a, tags);
 }
 
@@ -226,7 +243,7 @@ Future<List<Article>> localVolumes(Article a, List<Tag> tags) async {
   final own = languageOf(tags);
   final found = <String, Article>{};
   for (final q in _queries(a, tags)) {
-    final results = await db.search(q, sources: store.enabledSourceNames, limit: 400);
+    final results = await _relatedSearch(q);
     for (final r in results) {
       if (r.key == a.key || !sameSeries(a.title, r.title)) continue;
       final lang = languageOf(r.tags);

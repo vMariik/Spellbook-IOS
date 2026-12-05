@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import '../engine/engine.dart';
 import '../models.dart';
 import '../net.dart';
+import '../net_image.dart';
 import '../store.dart';
 import '../translate.dart';
 import '../widgets.dart';
@@ -149,7 +150,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     for (var k = i + 1; k <= i + 3 && k < pages.length; k++) {
       _urlOf(pages[k]).then((url) {
         if (mounted) {
-          precacheImage(NetworkImage(url, headers: _headers), context, onError: (_, __) {});
+          precacheImage(NetImage(url, headers: _headers), context, onError: (_, __) {});
         }
       }).catchError((Object _) {});
     }
@@ -538,10 +539,9 @@ class _PageImageState extends State<_PageImage> {
         if (snap.hasError) return _failed(widget.onRetry);
         final url = snap.data;
         if (url == null) return _placeholder();
-        return Image.network(
-          url,
+        return Image(
+          image: NetImage(url, headers: widget.headers),
           key: ValueKey('$url#$_attempt'),
-          headers: widget.headers,
           fit: widget.scroll ? BoxFit.fitWidth : BoxFit.contain,
           width: widget.scroll ? double.infinity : null,
           gaplessPlayback: true,
@@ -551,7 +551,7 @@ class _PageImageState extends State<_PageImage> {
             return _placeholder(value: total == null ? null : progress.cumulativeBytesLoaded / total);
           },
           errorBuilder: (context, error, stack) => _failed(() {
-            NetworkImage(url, headers: widget.headers).evict();
+            NetImage(url, headers: widget.headers).evict();
             setState(() => _attempt++);
           }),
         );
@@ -595,12 +595,11 @@ class _TranslatedPageState extends State<_TranslatedPage> {
   Future<void> _load() async {
     try {
       final url = await widget.future;
-      final res = await httpClient.get(Uri.parse(url), headers: widget.headers).timeout(requestTimeout);
-      if (res.statusCode != 200) throw SiteException('Image HTTP ${res.statusCode}');
+      final bytes = await imageFetcher.get(url, widget.headers, (_, __) {});
       if (!mounted) return;
-      setState(() => _bytes = res.bodyBytes);
+      setState(() => _bytes = bytes);
       try {
-        final tr = await pageTranslator.translate(url, res.bodyBytes, widget.hint);
+        final tr = await pageTranslator.translate(url, bytes, widget.hint);
         if (mounted) setState(() => _tr = tr);
       } catch (e) {
         if (mounted) setState(() => _translateError = e.toString());

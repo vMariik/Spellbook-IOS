@@ -2,9 +2,11 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 
+import 'db.dart';
 import 'engine/engine.dart';
 import 'models.dart';
 import 'screens/article_sheet.dart';
+import 'net_image.dart';
 import 'store.dart';
 
 Map<String, String> imageHeadersFor(String sourceId) {
@@ -81,10 +83,13 @@ class Thumbnail extends StatelessWidget {
     );
     Widget image = article.cover.isEmpty
         ? placeholder
-        : Image.network(
-            article.cover,
-            headers: imageHeadersFor(article.sourceId),
+        : Image(
+            image: coverImage(article.cover, imageHeadersFor(article.sourceId)),
             fit: BoxFit.cover,
+            gaplessPlayback: true,
+            frameBuilder: (context, child, frame, sync) => sync || frame != null
+                ? child
+                : Stack(fit: StackFit.expand, children: [placeholder]),
             width: double.infinity,
             height: double.infinity,
             errorBuilder: (_, __, ___) => placeholder,
@@ -301,6 +306,42 @@ class EmptyMessage extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+/// Shown while a library from an older version moves to the faster format.
+class UpgradeBanner extends StatelessWidget {
+  const UpgradeBanner({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<double?>(
+      valueListenable: db.upgrade,
+      builder: (context, v, _) {
+        if (v == null) return const SizedBox.shrink();
+        final theme = Theme.of(context);
+        return Container(
+          margin: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+          padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
+          decoration: BoxDecoration(
+            color: theme.colorScheme.secondaryContainer,
+            borderRadius: BorderRadius.circular(14),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Upgrading your library for speed… ${(v * 100).round()}%',
+                  style: TextStyle(color: theme.colorScheme.onSecondaryContainer, fontWeight: FontWeight.w600)),
+              const SizedBox(height: 2),
+              Text('One time only. Keep Spellbook open; results fill in as it goes.',
+                  style: TextStyle(color: theme.colorScheme.onSecondaryContainer, fontSize: 12)),
+              const SizedBox(height: 8),
+              LinearProgressIndicator(value: v, borderRadius: BorderRadius.circular(4)),
+            ],
+          ),
+        );
+      },
     );
   }
 }

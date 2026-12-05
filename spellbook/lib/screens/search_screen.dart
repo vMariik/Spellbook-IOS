@@ -45,6 +45,7 @@ class _SearchScreenState extends State<SearchScreen> {
     _scroll.addListener(_onScroll);
     searchRequest.addListener(_onRequest);
     indexer.addListener(_onIndexerChange);
+    db.upgrade.addListener(_onUpgrade);
     store.addListener(_onStoreChange);
     _run();
   }
@@ -54,6 +55,7 @@ class _SearchScreenState extends State<SearchScreen> {
     _scroll.dispose();
     searchRequest.removeListener(_onRequest);
     indexer.removeListener(_onIndexerChange);
+    db.upgrade.removeListener(_onUpgrade);
     store.removeListener(_onStoreChange);
     _refreshTimer?.cancel();
     super.dispose();
@@ -107,9 +109,9 @@ class _SearchScreenState extends State<SearchScreen> {
         return;
       }
       try {
-        final all = await db.searchCount(store.effectiveQuery(_query),
-            dedupe: store.hideDuplicates, sources: _sources, excluded: store.excludedTagList);
-        if (mounted) setState(() => _newCount = (all - _total).clamp(0, 1 << 30));
+        final fresh = await db.searchCount(store.effectiveQuery(_query),
+            dedupe: store.hideDuplicates, sources: _sources, excluded: store.excludedTagList, after: _upTo);
+        if (mounted) setState(() => _newCount = fresh);
       } catch (_) {}
     });
   }
@@ -119,6 +121,10 @@ class _SearchScreenState extends State<SearchScreen> {
       await _scroll.animateTo(0, duration: const Duration(milliseconds: 300), curve: Curves.easeOut);
     }
     await _run();
+  }
+
+  void _onUpgrade() {
+    if (db.upgrade.value == null && mounted) _run();
   }
 
   void _onScroll() {
@@ -404,7 +410,7 @@ class _SearchScreenState extends State<SearchScreen> {
                         ),
                         onPressed: _showNew,
                         icon: const Icon(Icons.arrow_upward, size: 18),
-                        label: Text('$_newCount new ${_newCount == 1 ? 'comic' : 'comics'}'),
+                        label: Text('${_newCount > countCap ? '${_fmt(countCap)}+' : _fmt(_newCount)} new ${_newCount == 1 ? 'comic' : 'comics'}'),
                       ),
               ),
             ),
@@ -417,6 +423,7 @@ class _SearchScreenState extends State<SearchScreen> {
       body: SafeArea(
         child: Column(
           children: [
+            const UpgradeBanner(),
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 8, 8, 4),
               child: Row(
@@ -501,7 +508,7 @@ class _SearchScreenState extends State<SearchScreen> {
               padding: const EdgeInsets.fromLTRB(20, 2, 20, 6),
               child: Row(
                 children: [
-                  Text('$_total results',
+                  Text('${_total > countCap ? '${_fmt(countCap)}+' : _fmt(_total)} results',
                       style: theme.textTheme.labelMedium?.copyWith(color: theme.colorScheme.outline)),
                   const Spacer(),
                   if (_webBusy)
@@ -563,3 +570,5 @@ class _SearchScreenState extends State<SearchScreen> {
     );
   }
 }
+
+String _fmt(int n) => n.toString().replaceAllMapped(RegExp(r'\B(?=(\d{3})+(?!\d))'), (_) => ',');

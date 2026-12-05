@@ -41,17 +41,23 @@ class _HomeScreenState extends State<HomeScreen> {
   void initState() {
     super.initState();
     store.addListener(_onStore);
+    db.upgrade.addListener(_onUpgrade);
     _load();
   }
 
   @override
   void dispose() {
     store.removeListener(_onStore);
+    db.upgrade.removeListener(_onUpgrade);
     super.dispose();
   }
 
   String get _currentSig =>
       '${store.enabledSources.map((s) => s.id).join(',')}|${store.comicsOnly}|${store.excludedTags.join(' ')}';
+
+  void _onUpgrade() {
+    if (db.upgrade.value == null && mounted) _load();
+  }
 
   void _onStore() {
     if (_currentSig != _sig) {
@@ -174,6 +180,7 @@ class HomeBody extends StatelessWidget {
                 ),
               ],
             ),
+            const SliverToBoxAdapter(child: UpgradeBanner()),
             if (rows.isEmpty)
               const SliverFillRemaining(
                 hasScrollBody: false,

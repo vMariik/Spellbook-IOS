@@ -5,6 +5,7 @@ import '../indexer.dart';
 import '../store.dart';
 import '../widgets.dart';
 import 'sources_screen.dart';
+import '../net_image.dart';
 import '../version.dart';
 
 /// Settings, laid out like Violet's: Theme, Search, Viewer, Bookmark,
@@ -343,8 +344,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ListTile(
               leading: const Icon(Icons.cleaning_services_outlined),
               title: const Text('Cache'),
-              subtitle: const Text('Clear images kept in memory'),
-              onTap: () {
+              subtitle: const Text('Clear saved covers and pages'),
+              onTap: () async {
+                await imageFetcher.clearCache();
+                if (!context.mounted) return;
                 PaintingBinding.instance.imageCache.clear();
                 PaintingBinding.instance.imageCache.clearLiveImages();
                 showSnack(context, 'Cache cleared.');

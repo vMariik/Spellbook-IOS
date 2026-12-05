@@ -85,6 +85,7 @@ SqlWhere buildWhere(
   List<QueryTerm> terms, {
   required Map<String, String> sources,
   List<Tag> excluded = const [],
+  bool Function(String ns, String name, bool exclude)? perRow,
 }) {
   if (sources.isEmpty) return const SqlWhere('0', []);
   final parts = <String>[];
@@ -106,29 +107,34 @@ SqlWhere buildWhere(
 
   // Sites file the same tag differently: e-hentai as female:/male:, most
   // others as a plain tag:. So tag:x matches all three, and female:x /
-  // male:x also match a plain tag:x.
-  String tagExists(String ns) {
+  // male:x also match a plain tag:x. Tags live in tag_names (one row per
+  // distinct tag) and article_tags (comic id, tag id): each condition is a
+  // set of comic ids SQLite builds once per search.
+  //
+  // A rare tag is best looked up as a set of comics; a common one (tens of
+  // thousands of comics) is faster checked comic by comic while walking
+  // the results in order.
+  String tagSet(String ns, String name, [bool exclude = false]) {
     final nss = tagNamespacesFor(ns);
-    return 'EXISTS (SELECT 1 FROM tags t WHERE t.article_key = a.key AND t.ns IN '
-        '(${List.filled(nss.length, '?').join(',')}) AND t.name = ?)';
+    final tids = 'SELECT id FROM tag_names WHERE ns IN (${List.filled(nss.length, '?').join(',')}) AND name = ?';
+    return (perRow?.call(ns, name, exclude) ?? false)
+        ? 'EXISTS (SELECT 1 FROM article_tags at WHERE at.aid = a.id AND at.tid IN ($tids))'
+        : 'a.id IN (SELECT aid FROM article_tags WHERE tid IN ($tids))';
   }
 
   const anyTag =
-      'EXISTS (SELECT 1 FROM tags t WHERE t.article_key = a.key AND t.name = ?)';
+      'a.id IN (SELECT aid FROM article_tags WHERE tid IN (SELECT id FROM tag_names WHERE name = ?))';
 
   for (final t in terms) {
     if (t.ns == 'source') continue;
     if (t.ns == 'language' && !t.exclude) {
       // Many sites don't say a comic's language (MultPorn, 8muses…);
       // those stay in a language search instead of all vanishing.
-      parts.add("(${tagExists('language')} OR NOT EXISTS (SELECT 1 FROM tags t "
-          "WHERE t.article_key = a.key AND t.ns = 'language'))");
-      args
-        ..addAll(tagNamespacesFor('language'))
-        ..add(t.value);
+      parts.add("(a.lang = ? OR a.lang = '')");
+      args.add(t.value);
     } else if (t.ns != null) {
-      final cond = tagExists(t.ns!);
-      parts.add(t.exclude ? 'NOT $cond' : cond);
+      final cond = tagSet(t.ns!, t.value, t.exclude);
+      parts.add(t.exclude ? 'NOT ($cond)' : cond);
       args
         ..addAll(tagNamespacesFor(t.ns!))
         ..add(t.value);
@@ -139,7 +145,7 @@ SqlWhere buildWhere(
     }
   }
   for (final tag in excluded) {
-    parts.add('NOT ${tagExists(tag.ns)}');
+    parts.add('NOT (${tagSet(tag.ns, tag.name, true)})');
     args
       ..addAll(tagNamespacesFor(tag.ns))
       ..add(tag.name);

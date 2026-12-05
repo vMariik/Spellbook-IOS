@@ -28,6 +28,16 @@ Future<void> main() async {
   if (upgraded) store.saveSources(notify: false);
   await indexer.init();
   runApp(const SpellbookApp());
+  // A library from an older version moves to the new format first (in the
+  // background, with progress on the Home and Search pages).
+  if (db.upgrade.value != null) {
+    try {
+      await db.upgradeOldLibrary();
+    } catch (_) {
+      db.upgrade.value = null;
+    }
+    await indexer.init();
+  }
   indexer.resumeAll();
 }
 

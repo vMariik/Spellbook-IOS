@@ -254,6 +254,7 @@ class Indexer extends ChangeNotifier {
           }
         }
       }
+      unawaited(db.recountTags().catchError((_) {}));
       if (!_stop.contains(s.id)) {
         st.phase = 'done';
         s.profile['lastUpdate'] = DateTime.now().millisecondsSinceEpoch;
