@@ -5,6 +5,7 @@ import 'db.dart';
 import 'engine/detect.dart';
 import 'indexer.dart';
 import 'screens/bookmark_screen.dart';
+import 'screens/home_screen.dart';
 import 'screens/record_screen.dart';
 import 'screens/search_screen.dart';
 import 'screens/settings_screen.dart';
@@ -86,6 +87,7 @@ class _HomeShellState extends State<HomeShell> {
   int _index = 0;
 
   static const _pages = <Widget>[
+    HomeScreen(),
     SearchScreen(),
     BookmarkScreen(),
     RecordScreen(),
@@ -97,7 +99,7 @@ class _HomeShellState extends State<HomeShell> {
   void initState() {
     super.initState();
     searchRequest.addListener(_onSearchRequest);
-    if (store.sources.isEmpty) _index = 3; // first run: add a site
+    if (store.sources.isEmpty) _index = 4; // first run: add a site
   }
 
   @override
@@ -107,7 +109,7 @@ class _HomeShellState extends State<HomeShell> {
   }
 
   void _onSearchRequest() {
-    if (searchRequest.value != null && _index != 0) setState(() => _index = 0);
+    if (searchRequest.value != null && _index != 1) setState(() => _index = 1);
   }
 
   @override
@@ -118,6 +120,10 @@ class _HomeShellState extends State<HomeShell> {
         selectedIndex: _index,
         onDestinationSelected: (i) => setState(() => _index = i),
         destinations: const [
+          NavigationDestination(
+              icon: Icon(Icons.home_outlined),
+              selectedIcon: Icon(Icons.home),
+              label: 'Home'),
           NavigationDestination(icon: Icon(Icons.search), label: 'Search'),
           NavigationDestination(
               icon: Icon(Icons.bookmark_border),

@@ -142,13 +142,28 @@ class Indexer extends ChangeNotifier {
         String? url = update ? null : s.profile['nextUrl'] as String?;
         var page = update ? 1 : ((s.profile['page'] as num?)?.toInt() ?? 1);
         var quietPages = 0;
+        var emptyPages = 0;
         // New comics get sort values above everything already indexed, in
         // the order the site lists them.
         final runTop = _order + 1000000;
         var seq = 0;
         while (!_stop.contains(s.id) && page <= engine.maxListPages) {
           final res = await _retry(s.id, () => engine.listPage(url, page));
-          if (res.items.isEmpty) break;
+          // A page with nothing usable (videos only, say) isn't the end
+          // while the site still links a next page.
+          if (res.items.isEmpty) {
+            if (res.nextUrl == null || ++emptyPages > 8) break;
+            page++;
+            url = res.nextUrl;
+            if (!update) {
+              s.profile['nextUrl'] = url;
+              s.profile['page'] = page;
+              store.saveSources(notify: false);
+            }
+            await Future<void>.delayed(const Duration(milliseconds: 700));
+            continue;
+          }
+          emptyPages = 0;
           final keep = store.comicsOnly
               ? res.items.where((a) => !isPictureSet(violetTags(a.tags))).toList()
               : res.items;

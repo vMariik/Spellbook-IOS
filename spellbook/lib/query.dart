@@ -118,7 +118,15 @@ SqlWhere buildWhere(
 
   for (final t in terms) {
     if (t.ns == 'source') continue;
-    if (t.ns != null) {
+    if (t.ns == 'language' && !t.exclude) {
+      // Many sites don't say a comic's language (MultPorn, 8muses…);
+      // those stay in a language search instead of all vanishing.
+      parts.add("(${tagExists('language')} OR NOT EXISTS (SELECT 1 FROM tags t "
+          "WHERE t.article_key = a.key AND t.ns = 'language'))");
+      args
+        ..addAll(tagNamespacesFor('language'))
+        ..add(t.value);
+    } else if (t.ns != null) {
       final cond = tagExists(t.ns!);
       parts.add(t.exclude ? 'NOT $cond' : cond);
       args

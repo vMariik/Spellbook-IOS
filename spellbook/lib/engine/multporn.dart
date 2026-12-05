@@ -34,8 +34,9 @@ class MultPornEngine extends SiteEngine {
     final f = await fetch(target, referer: '$root/');
     final items = multpornItems(f.doc, f.url, source.id);
     final next = multpornNext(f.doc, f.url);
-    if (items.isEmpty) return const ListResult([], null);
-    // After the last list page, go on to the characters.
+    // After the last list page, go on to the characters. A page can hold
+    // only videos or games; it still links the next one.
+    if (items.isEmpty && next == null) return const ListResult([], 'chars|0|0|0');
     return ListResult(items, next ?? 'chars|0|0|0');
   }
 
@@ -175,19 +176,28 @@ List<Article> multpornItems(Document doc, String pageUrl, String sourceId) {
     final a = row.querySelector('.views-field-title a, h4 a, strong a') ?? row.querySelector('a[href]');
     final href = a?.attributes['href'];
     final link = absoluteUrl(pageUrl, href);
-    final path = Uri.tryParse(link)?.pathSegments ?? const [];
-    if (path.length != 2 || !_comicPaths.contains(path.first)) continue;
+    final uri = Uri.tryParse(link);
+    final path = uri?.pathSegments ?? const [];
+    // Comics live under /comics/…, /hentai_manga/…; user uploads are /mp123….
+    final upload = path.length == 1 && RegExp(r'^mp\d+$').hasMatch(path.first);
+    if (!upload && (path.length != 2 || !_comicPaths.contains(path.first))) continue;
+    final clean = upload ? '${MultPornEngine.root}/${path.first}' : link;
     // Section pages such as /comics/others are also under /comics/.
     if (row.querySelector('.views-field-field-preview img, img') == null) continue;
-    if (!seen.add(link)) continue;
-    final img = row.querySelector('.views-field-field-preview img') ?? row.querySelector('img');
+    if (!seen.add(clean)) continue;
+    final img = row.querySelector('.views-field-field-preview img, .views-field-field-files img') ??
+        row.querySelector('img');
     final title = collapse(a!.text);
     out.add(Article(
       sourceId: sourceId,
-      url: link,
+      url: clean,
       title: title.isEmpty ? path.last.replaceAll('_', ' ') : title,
       cover: img == null ? '' : imageUrlOf(img, pageUrl),
-      tags: [if (path.first == 'hentai_manga') const Tag('type', 'manga')],
+      tags: [
+        if (path.first == 'hentai_manga') const Tag('type', 'manga'),
+        for (final c in row.querySelectorAll('.views-field-field-category a'))
+          if (collapse(c.text).isNotEmpty) Tag('tag', collapse(c.text).toLowerCase()),
+      ],
     ));
   }
   return out;
@@ -236,8 +246,10 @@ List<Tag> multpornTags(Document doc) {
         .toLowerCase()
         .replaceAll(':', '')
         .trim();
-    final ns = labels[label];
+    var ns = labels[label];
     if (ns == null) continue;
+    // User uploads' "Section" is a broad genre (Hentai, Furry…), not a series.
+    if (field.classes.contains('field-name-field-section-term')) ns = 'tag';
     for (final a in field.querySelectorAll('ul.links a, .field-item a')) {
       final name = collapse(a.text).toLowerCase();
       if (name.isEmpty) continue;

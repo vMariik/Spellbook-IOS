@@ -29,7 +29,15 @@ class Hentai2ReadEngine extends GenericEngine {
     final f = await fetch(_listUrl(page), referer: base);
     var items = parseH2rList(f.doc, f.url, source.id);
     if (items.isEmpty) items = findItems(f.doc, f.url, source.id);
-    return ListResult(items, items.isEmpty ? null : _listUrl(page + 1));
+    // The pager's highest page number, when it shows one.
+    var last = 0;
+    for (final a in f.doc.querySelectorAll('.pagination a[href], ul.pagination li a')) {
+      final m = RegExp(r'/last-added/(\d+)/?').firstMatch(a.attributes['href'] ?? '');
+      final n = int.tryParse(m?.group(1) ?? collapse(a.text)) ?? 0;
+      if (n > last) last = n;
+    }
+    final more = last > 0 ? page < last : items.isNotEmpty;
+    return ListResult(items, more ? _listUrl(page + 1) : null);
   }
 
   @override

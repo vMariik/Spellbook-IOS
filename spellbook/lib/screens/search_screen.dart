@@ -120,7 +120,10 @@ class _SearchScreenState extends State<SearchScreen> {
     final all = store.enabledSourceNames;
     final f = _siteFilter;
     if (f == null) return all;
-    return {for (final e in all.entries) if (f.contains(e.key)) e.key: e.value};
+    final picked = {for (final e in all.entries) if (f.contains(e.key)) e.key: e.value};
+    // A filter left over from sites that were since switched off would hide
+    // everything: fall back to every site that's on.
+    return picked.isEmpty ? all : picked;
   }
 
   Future<void> _pickSites() async {
