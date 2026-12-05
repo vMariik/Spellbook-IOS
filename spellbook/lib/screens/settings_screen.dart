@@ -1,0 +1,338 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import '../indexer.dart';
+import '../store.dart';
+import '../widgets.dart';
+import 'sources_screen.dart';
+
+/// Settings, laid out like Violet's: Theme, Search, Viewer, Bookmark,
+/// Database / Indexing, System, Info.
+class SettingsScreen extends StatefulWidget {
+  const SettingsScreen({super.key});
+
+  @override
+  State<SettingsScreen> createState() => _SettingsScreenState();
+}
+
+const _accentChoices = <int, String>{
+  0xFF8E6CEF: 'Violet',
+  0xFFE0609A: 'Pink',
+  0xFFE5534B: 'Red',
+  0xFFE08A3C: 'Orange',
+  0xFFD4B13F: 'Yellow',
+  0xFF5AAE4F: 'Green',
+  0xFF2FA39A: 'Teal',
+  0xFF4C8FE0: 'Blue',
+  0xFF9E9E9E: 'Grey',
+};
+
+const _displayNames = <int, String>{
+  0: '3 Line Grid View',
+  1: '2 Line Grid View',
+  2: 'Lined View',
+  3: 'Detail View',
+  4: 'Ultra Detail View',
+};
+
+class _SettingsScreenState extends State<SettingsScreen> {
+  String _summary = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _refresh();
+  }
+
+  Future<void> _refresh() async {
+    final s = await indexSummary();
+    if (mounted) setState(() => _summary = s);
+  }
+
+  Future<void> _choose<T>(String title, Map<T, String> options, T current, void Function(T) set) async {
+    final v = await showDialog<T>(
+      context: context,
+      builder: (ctx) => SimpleDialog(
+        title: Text(title),
+        children: [
+          for (final e in options.entries)
+            ListTile(
+              leading: Icon(e.key == current ? Icons.radio_button_checked : Icons.radio_button_off),
+              title: Text(e.value),
+              onTap: () => Navigator.pop(ctx, e.key),
+            ),
+        ],
+      ),
+    );
+    if (v != null) set(v);
+  }
+
+  Future<String?> _editText(String title, String help, String initial, {int lines = 3}) async {
+    final ctl = TextEditingController(text: initial);
+    final v = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(title),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(help),
+            const SizedBox(height: 12),
+            TextField(controller: ctl, maxLines: lines, autocorrect: false),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, ctl.text), child: const Text('Save')),
+        ],
+      ),
+    );
+    ctl.dispose();
+    return v;
+  }
+
+  List<String> _tokens(String v) =>
+      v.split(RegExp(r'\s+')).where((t) => t.contains(':')).toList();
+
+  Future<void> _accent() async {
+    final v = await showDialog<int>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Select a color'),
+        content: Wrap(
+          spacing: 12,
+          runSpacing: 12,
+          children: [
+            for (final e in _accentChoices.entries)
+              InkWell(
+                customBorder: const CircleBorder(),
+                onTap: () => Navigator.pop(ctx, e.key),
+                child: Tooltip(
+                  message: e.value,
+                  child: CircleAvatar(
+                    radius: 22,
+                    backgroundColor: Color(e.key),
+                    child: e.key == store.accent ? const Icon(Icons.check, color: Colors.white) : null,
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (v != null) store.setAccent(v);
+  }
+
+  Future<void> _exportBookmarks() async {
+    final json = store.exportBookmarks();
+    await Clipboard.setData(ClipboardData(text: json));
+    if (mounted) showSnack(context, 'Bookmark Exported! Copied ${store.bookmarks.length} bookmarks to the clipboard.');
+  }
+
+  Future<void> _importBookmarks() async {
+    final clip = await Clipboard.getData(Clipboard.kTextPlain);
+    if (!mounted) return;
+    final v = await _editText('Import Bookmark', 'Paste the bookmark format!', clip?.text ?? '', lines: 6);
+    if (v == null || v.trim().isEmpty) return;
+    try {
+      final n = store.importBookmarks(v);
+      if (mounted) showSnack(context, 'Bookmark Imported! ($n)');
+    } catch (_) {
+      if (mounted) showSnack(context, 'Failed to import bookmark.');
+    }
+  }
+
+  Future<void> _clearIndex() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Database Rebuilding'),
+        content: const Text(
+            'Removes every indexed comic and tag and indexes your sites again from the start. Your sites, bookmarks and record stay.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Rebuild')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    for (final s in store.sources) {
+      await indexer.reindex(s);
+    }
+    await _refresh();
+    if (mounted) showSnack(context, 'Rebuilding the database…');
+  }
+
+  Widget _header(String t) => Padding(
+        padding: const EdgeInsets.fromLTRB(16, 22, 16, 4),
+        child: Text(t,
+            style: TextStyle(
+                color: Theme.of(context).colorScheme.primary, fontWeight: FontWeight.w600)),
+      );
+
+  Widget _switch(IconData icon, String title, String? subtitle, bool value, void Function(bool) set) =>
+      SwitchListTile(
+        secondary: Icon(icon),
+        title: Text(title),
+        subtitle: subtitle == null ? null : Text(subtitle),
+        value: value,
+        onChanged: set,
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    const themes = {'dark': 'Dark Mode', 'light': 'Light Mode', 'system': 'Use System Theme'};
+    return ListenableBuilder(
+      listenable: store,
+      builder: (context, _) => Scaffold(
+        appBar: AppBar(title: const Text('Settings')),
+        body: ListView(
+          children: [
+            _header('Theme'),
+            ListTile(
+              leading: const Icon(Icons.dark_mode_outlined),
+              title: const Text('Theme'),
+              subtitle: Text(themes[store.themeMode] ?? 'Dark Mode'),
+              onTap: () => _choose<String>('Theme', themes, store.themeMode, store.setThemeMode),
+            ),
+            _switch(Icons.contrast, 'Black Mode', 'Pure black background in dark mode',
+                store.blackMode, store.setBlackMode),
+            ListTile(
+              leading: Icon(Icons.palette_outlined, color: Color(store.accent)),
+              title: const Text('Color Setting'),
+              subtitle: Text(_accentChoices[store.accent] ?? 'Custom'),
+              onTap: _accent,
+            ),
+
+            _header('Search'),
+            ListTile(
+              leading: const Icon(Icons.local_offer_outlined),
+              title: const Text('Default Tag'),
+              subtitle: Text(store.defaultTag.isEmpty
+                  ? 'None. Added to every search, e.g. language:english'
+                  : 'Current Tag: ${store.defaultTag}'),
+              onTap: () async {
+                final v = await _editText('Default Tag',
+                    'This setting is a search term setting. It is added to every search. Example: language:english -tag:gore',
+                    store.defaultTag);
+                if (v != null) store.setDefaultTag(v);
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.block),
+              title: const Text('Excluded Tags'),
+              subtitle: Text(store.excludedTags.isEmpty ? 'None' : store.excludedTags.join(' ')),
+              onTap: () async {
+                final v = await _editText('Excluded Tags',
+                    'Comics with any of these tags never show up. Write them like in search: tag:horror female:guro',
+                    store.excludedTags.join(' '));
+                if (v != null) store.setExcludedTags(_tokens(v));
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.blur_on),
+              title: const Text('Blurred Tags'),
+              subtitle: Text(store.blurredTags.isEmpty ? 'None' : store.blurredTags.join(' ')),
+              onTap: () async {
+                final v = await _editText('Blurred Tags',
+                    'Covers of comics with these tags are blurred in lists. Example: tag:gore',
+                    store.blurredTags.join(' '));
+                if (v != null) store.setBlurredTags(_tokens(v));
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.grid_view),
+              title: const Text('How To Display Search Results'),
+              subtitle: Text(_displayNames[store.displayMode] ?? ''),
+              onTap: () => _choose<int>('How To Display Search Results', _displayNames,
+                  store.displayMode, store.setDisplayMode),
+            ),
+            _switch(Icons.menu_book_outlined, 'Comics Only',
+                'Skip picture sets (image sets, CG sets, cosplay, photo albums) when indexing and searching',
+                store.comicsOnly, (v) => store.setBool('comicsOnly', v)),
+            _switch(Icons.travel_explore, 'Search on Web',
+                'Also search the sites themselves and add what they find to the database',
+                store.webSearch, store.setWebSearch),
+
+            _header('Viewer'),
+            ListTile(
+              leading: const Icon(Icons.chrome_reader_mode_outlined),
+              title: const Text('Viewer Type'),
+              subtitle: Text(store.viewer == 'book' ? 'Book View' : 'Scroll View'),
+              onTap: () => _choose<String>('Viewer Type',
+                  const {'scroll': 'Scroll View', 'book': 'Book View'}, store.viewer, store.setViewer),
+            ),
+            _switch(Icons.swap_horiz, 'Read Right To Left', 'Book View only', store.rtl, store.setRtl),
+            _switch(Icons.animation, 'Use Animation Moving Page', null, store.pageAnimation,
+                (v) => store.setBool('pageAnimation', v)),
+            _switch(Icons.touch_app_outlined, 'Enable Overlay Buttons',
+                'Tap the left or right side of the screen to turn pages (Book View)',
+                store.tapZones, (v) => store.setBool('tapZones', v)),
+            _switch(Icons.format_list_numbered, 'Show Page Number Indicator', null,
+                store.showPageNumber, (v) => store.setBool('showPageNumber', v)),
+            _switch(Icons.linear_scale, 'Show Slider', 'In the top bar, Book View',
+                store.showSlider, (v) => store.setBool('showSlider', v)),
+            _switch(Icons.view_day_outlined, 'Add Padding to Webtoon Viewer', null,
+                store.webtoonPadding, (v) => store.setBool('webtoonPadding', v)),
+            _switch(Icons.restore, 'Show move to latest read page message', null,
+                store.recordPrompt, store.setRecordPrompt),
+
+            _header('Bookmark'),
+            ListTile(
+              leading: const Icon(Icons.upload_outlined),
+              title: const Text('Export Bookmark'),
+              subtitle: const Text('Copies your bookmarks and groups to the clipboard'),
+              onTap: _exportBookmarks,
+            ),
+            ListTile(
+              leading: const Icon(Icons.download_outlined),
+              title: const Text('Import Bookmark'),
+              subtitle: const Text('Import in JSON'),
+              onTap: _importBookmarks,
+            ),
+
+            _header('Database'),
+            ListTile(
+              leading: const Icon(Icons.storage_outlined),
+              title: const Text('Database'),
+              subtitle: Text(_summary.isEmpty ? '…' : _summary),
+              onTap: _refresh,
+            ),
+            ListTile(
+              leading: const Icon(Icons.speed),
+              title: const Text('Number of Threads'),
+              subtitle: Text('${store.concurrency} simultaneous requests per site while indexing'),
+              onTap: () => _choose<int>('Number of Threads', const {1: '1', 2: '2', 3: '3', 4: '4'},
+                  store.concurrency, store.setConcurrency),
+            ),
+            ListTile(
+              leading: const Icon(Icons.restart_alt),
+              title: const Text('Database Rebuilding'),
+              onTap: _clearIndex,
+            ),
+
+            _header('System'),
+            ListTile(
+              leading: const Icon(Icons.cleaning_services_outlined),
+              title: const Text('Cache'),
+              subtitle: const Text('Clear images kept in memory'),
+              onTap: () {
+                PaintingBinding.instance.imageCache.clear();
+                PaintingBinding.instance.imageCache.clearLiveImages();
+                showSnack(context, 'Cache cleared.');
+              },
+            ),
+
+            _header('Info'),
+            const ListTile(
+              leading: Icon(Icons.auto_stories_outlined),
+              title: Text('Spellbook 2.2'),
+              subtitle: Text('Inspired by Violet. Indexing runs while the app is open and continues next time.'),
+            ),
+            const SizedBox(height: 24),
+          ],
+        ),
+      ),
+    );
+  }
+}

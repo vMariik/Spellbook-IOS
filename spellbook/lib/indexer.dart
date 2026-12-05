@@ -1,0 +1,245 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+
+import 'db.dart';
+import 'engine/engine.dart';
+import 'models.dart';
+import 'net.dart';
+import 'store.dart';
+import 'tags.dart';
+
+/// Walks each site's full comic list and then every comic's page, saving
+/// titles and tags into the local database. Runs while the app is open and
+/// picks up where it left off next time.
+final Indexer indexer = Indexer();
+
+class IndexStatus {
+  String phase = 'idle'; // idle | listing | tags | done | paused | error
+  int total = 0;
+  int detailed = 0;
+  String? error;
+
+  /// Set when the site needs the person to pass a browser check.
+  String? verifyOrigin;
+
+  bool get running => phase == 'listing' || phase == 'tags';
+}
+
+class Indexer extends ChangeNotifier {
+  final Map<String, IndexStatus> _status = {};
+  final Set<String> _running = {};
+  final Set<String> _stop = {};
+  int _order = 0;
+
+  IndexStatus statusOf(String id) => _status.putIfAbsent(id, IndexStatus.new);
+
+  bool get anyRunning => _status.values.any((s) => s.running);
+
+  Future<void> init() async {
+    _order = await db.maxOrder();
+    for (final s in store.sources) {
+      await refreshCounts(s.id);
+    }
+    notifyListeners();
+  }
+
+  Future<void> refreshCounts(String id) async {
+    final c = await db.counts(id);
+    final st = statusOf(id);
+    st.total = c.total;
+    st.detailed = c.detailed;
+  }
+
+  void resumeAll() {
+    for (final s in store.enabledSources) {
+      if (s.profile['paused'] == true) {
+        statusOf(s.id).phase = 'paused';
+        continue;
+      }
+      final last = (s.profile['lastUpdate'] as num?)?.toInt() ?? 0;
+      final stale = DateTime.now().millisecondsSinceEpoch - last > const Duration(hours: 6).inMilliseconds;
+      if (s.profile['listDone'] == true && stale) {
+        unawaited(update(s));
+      } else {
+        unawaited(run(s));
+      }
+    }
+  }
+
+  void pause(SourceConfig s) {
+    s.profile['paused'] = true;
+    store.saveSources();
+    _stop.add(s.id);
+    statusOf(s.id).phase = 'paused';
+    notifyListeners();
+  }
+
+  void resume(SourceConfig s) {
+    s.profile.remove('paused');
+    store.saveSources();
+    unawaited(run(s));
+  }
+
+  /// Checks the site for comics added since the last run, then fills tags.
+  Future<void> update(SourceConfig s) async {
+    s.profile.remove('paused');
+    await db.retryFailed(s.id);
+    await run(s, update: true);
+  }
+
+  Future<void> reindex(SourceConfig s) async {
+    _stop.add(s.id);
+    while (_running.contains(s.id)) {
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+    }
+    await db.deleteSource(s.id);
+    for (final k in ['listDone', 'nextUrl', 'page', 'paused']) {
+      s.profile.remove(k);
+    }
+    store.saveSources();
+    await refreshCounts(s.id);
+    notifyListeners();
+    unawaited(run(s));
+  }
+
+  Future<void> forget(String id) async {
+    _stop.add(id);
+    while (_running.contains(id)) {
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+    }
+    await db.deleteSource(id);
+    _status.remove(id);
+    notifyListeners();
+  }
+
+  Future<T> _retry<T>(String id, Future<T> Function() f) async {
+    var wait = const Duration(seconds: 3);
+    for (var attempt = 0;; attempt++) {
+      try {
+        return await f();
+      } catch (e) {
+        if (attempt >= 3 || _stop.contains(id) || e is CloudflareException) rethrow;
+        await Future<void>.delayed(wait);
+        wait *= 3;
+      }
+    }
+  }
+
+  Future<void> run(SourceConfig s, {bool update = false}) async {
+    if (_running.contains(s.id)) return;
+    _running.add(s.id);
+    _stop.remove(s.id);
+    final st = statusOf(s.id);
+    st.error = null;
+    st.verifyOrigin = null;
+    final engine = createEngine(s);
+    try {
+      // 1. The site's list of comics.
+      if (s.profile['listDone'] != true || update) {
+        st.phase = 'listing';
+        notifyListeners();
+        String? url = update ? null : s.profile['nextUrl'] as String?;
+        var page = update ? 1 : ((s.profile['page'] as num?)?.toInt() ?? 1);
+        var quietPages = 0;
+        // New comics get sort values above everything already indexed, in
+        // the order the site lists them.
+        final runTop = _order + 1000000;
+        var seq = 0;
+        while (!_stop.contains(s.id) && page <= engine.maxListPages) {
+          final res = await _retry(s.id, () => engine.listPage(url, page));
+          if (res.items.isEmpty) break;
+          final keep = store.comicsOnly
+              ? res.items.where((a) => !isPictureSet(violetTags(a.tags))).toList()
+              : res.items;
+          final added = await db.addListed(
+            keep,
+            order: () => runTop - (seq++),
+            detailDone: !engine.needsDetail,
+          );
+          await refreshCounts(s.id);
+          notifyListeners();
+          if (update) {
+            quietPages = added == 0 ? quietPages + 1 : 0;
+            if (quietPages >= 2) break;
+          }
+          page++;
+          url = res.nextUrl;
+          if (!update) {
+            s.profile['nextUrl'] = url;
+            s.profile['page'] = page;
+            store.saveSources(notify: false);
+          }
+          if (url == null) break;
+          await Future<void>.delayed(const Duration(milliseconds: 700));
+        }
+        _order = runTop;
+        if (_stop.contains(s.id)) return;
+        s.profile['listDone'] = true;
+        s.profile.remove('nextUrl');
+        s.profile.remove('page');
+        store.saveSources(notify: false);
+      }
+
+      // 2. Each comic's page, for its tags.
+      if (engine.needsDetail) {
+        st.phase = 'tags';
+        notifyListeners();
+        var failuresInARow = 0;
+        while (!_stop.contains(s.id)) {
+          final batch = await db.pendingDetails(s.id, 24);
+          if (batch.isEmpty) break;
+          final c = store.concurrency;
+          final n = c < 1 ? 1 : (c > 4 ? 4 : c);
+          for (var i = 0; i < batch.length && !_stop.contains(s.id); i += n) {
+            final chunk = batch.sublist(i, i + n > batch.length ? batch.length : i + n);
+            await Future.wait(chunk.map((a) async {
+              try {
+                final d = await engine.detail(a);
+                await db.saveDetail(a.key, d.tags);
+                failuresInARow = 0;
+              } catch (_) {
+                await db.markDetailFailed(a.key);
+                failuresInARow++;
+              }
+            }));
+            if (failuresInARow >= 8) {
+              throw SiteException(
+                  'The site stopped answering. Tap Update later to continue.');
+            }
+            await refreshCounts(s.id);
+            notifyListeners();
+            await Future<void>.delayed(const Duration(milliseconds: 400));
+          }
+        }
+      }
+      if (!_stop.contains(s.id)) {
+        st.phase = 'done';
+        s.profile['lastUpdate'] = DateTime.now().millisecondsSinceEpoch;
+        store.saveSources(notify: false);
+      }
+    } catch (e) {
+      st.phase = 'error';
+      st.error = friendlyError(e);
+      if (e is CloudflareException) {
+        st.error = 'Needs a browser check. Tap the site and choose "Verify in browser".';
+        st.verifyOrigin = e.origin;
+      }
+    } finally {
+      _running.remove(s.id);
+      if (_stop.contains(s.id) && st.phase != 'error') {
+        st.phase = s.profile['paused'] == true ? 'paused' : 'idle';
+      }
+      await refreshCounts(s.id);
+      notifyListeners();
+    }
+  }
+}
+
+/// Used when a comic is opened: saves fresh tags from its page.
+Future<void> saveOpenedDetail(Article a, Detail d) async {
+  if (d.tags.isEmpty) return;
+  try {
+    await db.saveDetail(a.key, d.tags);
+  } catch (_) {}
+}

@@ -1,0 +1,423 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+
+import '../db.dart';
+import '../engine/engine.dart';
+import '../indexer.dart';
+import '../models.dart';
+import '../net.dart';
+import '../query.dart';
+import '../store.dart';
+import '../tags.dart';
+import '../widgets.dart';
+import 'search_bar_page.dart';
+import 'site_browser.dart';
+
+class SearchScreen extends StatefulWidget {
+  const SearchScreen({super.key});
+
+  @override
+  State<SearchScreen> createState() => _SearchScreenState();
+}
+
+class _SearchScreenState extends State<SearchScreen> {
+  static const _pageSize = 60;
+
+  final _scroll = ScrollController();
+  String _query = '';
+  final List<Article> _items = [];
+  int _total = 0;
+  bool _loading = false;
+  bool _end = false;
+  int _generation = 0;
+  Timer? _refreshTimer;
+  int _lastIndexed = -1;
+
+  @override
+  void initState() {
+    super.initState();
+    _scroll.addListener(_onScroll);
+    searchRequest.addListener(_onRequest);
+    indexer.addListener(_onIndexerChange);
+    store.addListener(_onStoreChange);
+    _run();
+  }
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    searchRequest.removeListener(_onRequest);
+    indexer.removeListener(_onIndexerChange);
+    store.removeListener(_onStoreChange);
+    _refreshTimer?.cancel();
+    super.dispose();
+  }
+
+  String _storeSig = '';
+
+  void _onStoreChange() {
+    // Re-run when sources are switched on/off or excluded tags change.
+    final sig = '${store.enabledSourceNames.keys.join(',')}|${store.excludedTags.join(' ')}|${store.sort}|${store.defaultTag}';
+    if (sig != _storeSig) {
+      _storeSig = sig;
+      _run();
+    } else if (mounted) {
+      setState(() {}); // display mode, bookmarks
+    }
+  }
+
+  void _onRequest() {
+    final q = searchRequest.value;
+    if (q == null) return;
+    searchRequest.value = null;
+    _query = q;
+    _run();
+  }
+
+  /// While sites are being indexed, refresh the first page now and then so
+  /// new comics show up.
+  void _onIndexerChange() {
+    if (mounted) setState(() {});
+    var total = 0;
+    for (final s in store.enabledSources) {
+      total += indexer.statusOf(s.id).total;
+    }
+    if (total == _lastIndexed) return;
+    _lastIndexed = total;
+    if (_items.length > _pageSize * 2 || _refreshTimer != null) return;
+    _refreshTimer = Timer(const Duration(seconds: 4), () {
+      _refreshTimer = null;
+      if (mounted && (_scroll.hasClients ? _scroll.offset < 200 : true)) _run();
+    });
+  }
+
+  void _onScroll() {
+    if (_scroll.position.pixels > _scroll.position.maxScrollExtent - 800) _loadMore();
+  }
+
+  // Web search ("Search on web"): the sites' own search, saved to the index.
+  final Map<String, String?> _webNext = {};
+  final List<String> _webErrors = [];
+  final Set<String> _verifyOrigins = {};
+  bool _webBusy = false;
+  int _webTop = 0;
+  int _webSeq = 0;
+
+  bool get _webOn => store.webSearch && _query.trim().isNotEmpty;
+
+  bool get _webHasMore => _webNext.values.any((v) => v != null);
+
+  Future<void> _run() async {
+    _storeSig =
+        '${store.enabledSourceNames.keys.join(',')}|${store.excludedTags.join(' ')}|${store.sort}|${store.defaultTag}';
+    final gen = ++_generation;
+    setState(() {
+      _items.clear();
+      _end = false;
+      _loading = false;
+      _webNext.clear();
+      _webErrors.clear();
+      _verifyOrigins.clear();
+      _webBusy = false;
+    });
+    await _count(gen);
+    await _loadMore();
+    if (_webOn) {
+      final added = await _webFetch(gen, first: true);
+      if (added && gen == _generation) await _reload(gen, _pageSize);
+    }
+  }
+
+  Future<void> _count(int gen) async {
+    try {
+      final total = await db.searchCount(store.effectiveQuery(_query),
+          sources: store.enabledSourceNames, excluded: store.excludedTagList);
+      if (gen == _generation && mounted) setState(() => _total = total);
+    } catch (_) {}
+  }
+
+  /// Re-reads the first [count] results (after web results were added).
+  Future<void> _reload(int gen, int count) async {
+    await _count(gen);
+    final page = await db.search(
+      store.effectiveQuery(_query),
+      sources: store.enabledSourceNames,
+      excluded: store.excludedTagList,
+      sort: store.sort,
+      limit: count < _pageSize ? _pageSize : count,
+      offset: 0,
+    );
+    if (gen != _generation || !mounted) return;
+    setState(() {
+      _items
+        ..clear()
+        ..addAll(page);
+      _end = page.length < count && !_webHasMore;
+    });
+  }
+
+  List<SourceConfig> _webTargets(bool first) {
+    final allowed = buildWhere(parseQuery(store.effectiveQuery(_query)), sources: store.enabledSourceNames).args;
+    return [
+      for (final s in store.enabledSources)
+        if (allowed.contains(s.id) && createEngine(s).canWebSearch &&
+            (first || _webNext[s.id] != null))
+          s,
+    ];
+  }
+
+  /// Fetches one page of web results from each site. True if any came back.
+  Future<bool> _webFetch(int gen, {required bool first}) async {
+    final targets = _webTargets(first);
+    if (targets.isEmpty) return false;
+    if (first) {
+      _webTop = await db.maxOrder() + 1000000;
+      _webSeq = 0;
+    }
+    if (mounted) setState(() => _webBusy = true);
+    var added = false;
+    await Future.wait(targets.map((s) async {
+      final engine = createEngine(s);
+      try {
+        final r = await engine.webSearch(store.effectiveQuery(_query), first ? null : _webNext[s.id]);
+        if (gen != _generation) return;
+        final items = store.comicsOnly
+            ? r.items.where((a) => !isPictureSet(violetTags(a.tags))).toList()
+            : r.items;
+        if (items.isNotEmpty) {
+          await db.addListed(items,
+              order: () => _webTop - (_webSeq++), detailDone: !engine.needsDetail);
+          added = true;
+        }
+        _webNext[s.id] = r.items.isEmpty ? null : r.nextUrl;
+      } catch (e) {
+        _webNext[s.id] = null;
+        _webErrors.add('${s.name}: ${friendlyError(e)}');
+        if (e is CloudflareException) _verifyOrigins.add(e.origin);
+      }
+    }));
+    if (gen == _generation && mounted) setState(() => _webBusy = false);
+    return added;
+  }
+
+  Future<void> _loadMore() async {
+    if (_loading || _end) return;
+    final gen = _generation;
+    setState(() => _loading = true);
+    try {
+      final page = await db.search(
+        store.effectiveQuery(_query),
+        sources: store.enabledSourceNames,
+        excluded: store.excludedTagList,
+        sort: store.sort,
+        limit: _pageSize,
+        offset: store.sort == 'random' ? 0 : _items.length,
+      );
+      if (gen != _generation || !mounted) return;
+      final known = _items.map((a) => a.key).toSet();
+      setState(() {
+        _items.addAll(page.where((a) => !known.contains(a.key)));
+        _end = page.length < _pageSize || store.sort == 'random';
+      });
+      // Out of local results: ask the sites for their next page.
+      if (_end && _webOn && _webHasMore && !_webBusy && store.sort != 'random') {
+        final added = await _webFetch(gen, first: false);
+        if (added && gen == _generation) {
+          await _reload(gen, _items.length + _pageSize);
+        }
+      }
+    } finally {
+      if (gen == _generation && mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _openSearchBar() async {
+    final q = await Navigator.of(context).push<String>(PageRouteBuilder<String>(
+      pageBuilder: (_, __, ___) => SearchBarPage(initial: _query),
+      transitionsBuilder: (_, anim, __, child) => FadeTransition(opacity: anim, child: child),
+    ));
+    if (q == null) return;
+    _query = q.trim();
+    _run();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final enabled = store.enabledSources;
+    final indexing = enabled.where((s) => indexer.statusOf(s.id).running).toList();
+
+    Widget body;
+    if (store.sources.isEmpty) {
+      body = const EmptyMessage(
+        icon: Icons.public_off,
+        text: 'No sites yet.\nOpen the Sources tab and add a site by its address.',
+      );
+    } else if (_items.isEmpty && !_loading && _webBusy) {
+      body = const Center(child: CircularProgressIndicator());
+    } else if (_items.isEmpty && !_loading) {
+      body = EmptyMessage(
+        icon: Icons.sentiment_dissatisfied_outlined,
+        text: indexing.isNotEmpty
+            ? 'Nothing yet. Sites are still being indexed, results appear as it goes.'
+            : 'No search results found :(',
+      );
+    } else {
+      body = RefreshIndicator(
+        onRefresh: _run,
+        child: articleView(
+          items: _items,
+          mode: store.displayMode,
+          controller: _scroll,
+          footer: _loading
+              ? const Padding(
+                  padding: EdgeInsets.all(24),
+                  child: Center(child: CircularProgressIndicator()),
+                )
+              : const SizedBox(height: 24),
+        ),
+      );
+    }
+
+    return Scaffold(
+      body: SafeArea(
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 8, 8, 4),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Hero(
+                      tag: 'searchbar',
+                      child: Material(
+                        color: theme.colorScheme.surfaceContainerHigh,
+                        borderRadius: BorderRadius.circular(28),
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(28),
+                          onTap: _openSearchBar,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                            child: Row(
+                              children: [
+                                const Icon(Icons.search),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Text(
+                                    _query.isEmpty ? 'Search' : _query,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: _query.isEmpty ? theme.colorScheme.outline : null,
+                                    ),
+                                  ),
+                                ),
+                                if (_query.isNotEmpty)
+                                  GestureDetector(
+                                    onTap: () {
+                                      _query = '';
+                                      _run();
+                                    },
+                                    child: const Icon(Icons.close, size: 20),
+                                  ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'How to display search results',
+                    icon: Icon(const [
+                      Icons.grid_view,
+                      Icons.view_module_outlined,
+                      Icons.view_list,
+                      Icons.view_agenda_outlined,
+                      Icons.article_outlined,
+                    ][(store.displayMode >= 0 && store.displayMode <= 4) ? store.displayMode : 0]),
+                    onPressed: () => store.setDisplayMode((store.displayMode + 1) % 5),
+                  ),
+                  PopupMenuButton<String>(
+                    tooltip: 'Sort',
+                    icon: const Icon(Icons.sort),
+                    onSelected: store.setSort,
+                    itemBuilder: (_) => [
+                      CheckedPopupMenuItem(
+                          value: 'latest', checked: store.sort == 'latest', child: const Text('Latest')),
+                      CheckedPopupMenuItem(
+                          value: 'title', checked: store.sort == 'title', child: const Text('Title A–Z')),
+                      CheckedPopupMenuItem(
+                          value: 'random', checked: store.sort == 'random', child: const Text('Random')),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 2, 20, 6),
+              child: Row(
+                children: [
+                  Text('$_total results',
+                      style: theme.textTheme.labelMedium?.copyWith(color: theme.colorScheme.outline)),
+                  const Spacer(),
+                  if (_webBusy)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 10),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.travel_explore, size: 14),
+                          const SizedBox(width: 4),
+                          Text('Searching sites…',
+                              style: theme.textTheme.labelMedium
+                                  ?.copyWith(color: theme.colorScheme.outline)),
+                        ],
+                      ),
+                    )
+                  else if (_webErrors.isNotEmpty)
+                    GestureDetector(
+                      onTap: () => showDialog<void>(
+                        context: context,
+                        builder: (ctx) => AlertDialog(
+                          title: const Text('Web search problems'),
+                          content: Text(_webErrors.join('\n\n')),
+                          actions: [
+                            for (final o in _verifyOrigins)
+                              FilledButton(
+                                onPressed: () async {
+                                  Navigator.pop(ctx);
+                                  if (await verifySite(context, o)) _run();
+                                },
+                                child: Text('Verify ${Uri.parse(o).host}'),
+                              ),
+                            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('OK')),
+                          ],
+                        ),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.only(right: 10),
+                        child: Icon(Icons.warning_amber, size: 16, color: theme.colorScheme.error),
+                      ),
+                    ),
+                  if (indexing.isNotEmpty)
+                    Row(
+                      children: [
+                        const SizedBox(
+                            width: 12, height: 12, child: CircularProgressIndicator(strokeWidth: 1.5)),
+                        const SizedBox(width: 6),
+                        Text('Indexing ${indexing.length} site${indexing.length == 1 ? '' : 's'}',
+                            style: theme.textTheme.labelMedium
+                                ?.copyWith(color: theme.colorScheme.outline)),
+                      ],
+                    ),
+                ],
+              ),
+            ),
+            Expanded(child: body),
+          ],
+        ),
+      ),
+    );
+  }
+}

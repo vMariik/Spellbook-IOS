@@ -1,0 +1,212 @@
+import 'package:html/dom.dart';
+
+import '../models.dart';
+import '../net.dart';
+import '../store.dart';
+import 'engine.dart';
+import 'heuristics.dart';
+import 'imhentai.dart';
+
+/// What adding a site found, to show the user.
+class DetectResult {
+  const DetectResult(this.source, this.firstPage, this.sample);
+  final SourceConfig source;
+  final List<Article> firstPage;
+  final Detail? sample;
+}
+
+const _listWords = [
+  'manga list',
+  'manga-list',
+  'mangalist',
+  'all manga',
+  'all comics',
+  'comic list',
+  'comics',
+  'directory',
+  'browse',
+  'catalog',
+  'library',
+  'series',
+  'az-list',
+  'a-z',
+  'latest',
+  'manga',
+  'manhwa',
+  'webtoon',
+  'popular',
+];
+
+String _normalize(String input) {
+  var s = input.trim();
+  if (!s.contains('://')) s = 'https://$s';
+  final u = Uri.parse(s);
+  return u.path.isEmpty ? '$s/' : s;
+}
+
+/// Works out how to read a site from just its address.
+Future<DetectResult> detectSite(String input) async {
+  final url = _normalize(input);
+  final uri = Uri.parse(url);
+  final id = newId('src');
+
+  if (normHost(uri.host).endsWith('mangadex.org')) {
+    final s = SourceConfig(
+      id: id,
+      name: 'MangaDex',
+      url: 'https://mangadex.org/',
+      engine: 'mangadex',
+      profile: {'lang': 'en'},
+    );
+    final first = await createEngine(s).listPage(null, 1);
+    if (first.items.isEmpty) throw SiteException('MangaDex returned no comics.');
+    return DetectResult(s, first.items, null);
+  }
+
+  if (normHost(uri.host) == 'e-hentai.org' || normHost(uri.host) == 'g.e-hentai.org') {
+    final s = SourceConfig(id: id, name: 'E-Hentai', url: 'https://e-hentai.org/', engine: 'ehentai');
+    final first = await createEngine(s).listPage(null, 1);
+    if (first.items.isEmpty) throw SiteException('E-Hentai returned no galleries.');
+    return DetectResult(s, first.items, null);
+  }
+  if (normHost(uri.host) == 'hentai2read.com') {
+    final s = SourceConfig(id: id, name: 'Hentai2Read', url: 'https://hentai2read.com/', engine: 'hentai2read');
+    final first = await createEngine(s).listPage(null, 1);
+    if (first.items.isEmpty) throw SiteException('Hentai2Read returned no comics.');
+    return DetectResult(s, first.items, null);
+  }
+  if (normHost(uri.host).endsWith('luscious.net')) {
+    final s = SourceConfig(id: id, name: 'Luscious', url: 'https://members.luscious.net/', engine: 'luscious');
+    final first = await createEngine(s).listPage(null, 1);
+    if (first.items.isEmpty) throw SiteException('Luscious returned no albums.');
+    return DetectResult(s, first.items, null);
+  }
+  if (normHost(uri.host) == 'exhentai.org') {
+    throw SiteException('ExHentai needs a logged-in account, which this app does not support. Add e-hentai.org instead.');
+  }
+
+  final f = await fetch(url);
+  final doc = f.doc;
+  final finalUri = Uri.parse(f.url);
+  final base = '${finalUri.scheme}://${finalUri.authority}/';
+  final name = siteNameFrom(doc, normHost(finalUri.host));
+  final lower = f.body.toLowerCase();
+
+  Future<DetectResult?> tryEngine(SourceConfig s) async {
+    try {
+      final first = await createEngine(s).listPage(null, 1);
+      if (first.items.length < 2) return null;
+      Detail? sample;
+      try {
+        sample = await createEngine(s).detail(first.items.first);
+      } catch (_) {}
+      return DetectResult(s, first.items, sample);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  // Known WordPress manga themes first.
+  if (lower.contains('wp-manga') || lower.contains('madara')) {
+    final r = await tryEngine(SourceConfig(id: id, name: name, url: base, engine: 'madara'));
+    if (r != null) return r;
+  }
+  if (lower.contains('ts_reader') ||
+      lower.contains('mangastream') ||
+      lower.contains('themesia') ||
+      lower.contains('class="bsx"')) {
+    final path = _themesiaPath(doc, f.url) ?? 'manga';
+    final r = await tryEngine(SourceConfig(
+        id: id, name: name, url: base, engine: 'themesia', profile: {'mangaPath': path}));
+    if (r != null) return r;
+  }
+
+  // Generic: the page itself, or a "list of all comics" page linked from it.
+  final candidates = <String>[f.url];
+  for (final a in doc.querySelectorAll('a[href]')) {
+    final href = absoluteUrl(f.url, a.attributes['href']);
+    if (href.isEmpty || candidates.contains(href)) continue;
+    if (!sameSite(Uri.parse(href), finalUri)) continue;
+    final text = '${collapse(a.text)} ${Uri.parse(href).path}'.toLowerCase();
+    if (_listWords.any(text.contains)) candidates.add(href);
+    if (candidates.length >= 8) break;
+  }
+
+  DetectResult? best;
+  var bestScore = 0;
+  for (final c in candidates) {
+    try {
+      final page = c == f.url ? f : await fetch(c, referer: base);
+      final items = findItems(page.doc, page.url, id);
+      final next = findNextUrl(page.doc, page.url);
+      final score = items.length + (next != null ? 15 : 0) + (c == f.url ? 2 : 0);
+      if (items.length >= 3 && score > bestScore) {
+        bestScore = score;
+        final template = _templateFor(page.url);
+        best = DetectResult(
+          SourceConfig(
+            id: id,
+            name: name,
+            url: base,
+            engine: 'generic',
+            profile: {
+              'listUrl': page.url,
+              if (template != null) 'pageTemplate': template,
+            },
+          ),
+          items,
+          null,
+        );
+        if (items.length >= 12 && next != null) break;
+      }
+    } catch (_) {}
+  }
+  if (best == null) {
+    throw SiteException(
+        "Couldn't find a list of comics on this site. Try adding the address of the site's page "
+        'that lists all its comics (often called "Manga list", "Directory" or "Browse").');
+  }
+  final chosen = best.source;
+  upgradeEngine(chosen);
+  Detail? sample;
+  try {
+    sample = await createEngine(chosen).detail(best.firstPage.first);
+  } catch (_) {}
+  return DetectResult(chosen, best.firstPage, sample);
+}
+
+/// Switches a site added with an older version to its dedicated engine.
+/// Returns true when it changed.
+bool upgradeEngine(SourceConfig s) {
+  final host = normHost(Uri.tryParse(s.url)?.host ?? '');
+  String? engine;
+  if (ImhentaiEngine.hosts.contains(host)) engine = 'imhentai';
+  if (host == 'hentai2read.com') engine = 'hentai2read';
+  if (host == 'e-hentai.org') engine = 'ehentai';
+  if (host.endsWith('luscious.net')) engine = 'luscious';
+  if (engine == null || s.engine == engine) return false;
+  s.engine = engine;
+  if (engine == 'luscious') s.url = 'https://members.luscious.net/';
+  if (engine == 'hentai2read') s.url = 'https://hentai2read.com/';
+  // Start its index over with the new engine.
+  for (final k in ['listDone', 'nextUrl', 'page', 'lastUpdate']) {
+    s.profile.remove(k);
+  }
+  return true;
+}
+
+String? _themesiaPath(Document doc, String pageUrl) {
+  for (final a in doc.querySelectorAll('.bsx a, .bs a')) {
+    final u = Uri.tryParse(absoluteUrl(pageUrl, a.attributes['href']));
+    final segs = u?.pathSegments.where((s) => s.isNotEmpty).toList() ?? const <String>[];
+    if (segs.length >= 2) return segs.first;
+  }
+  return null;
+}
+
+/// For list pages without a "next" link but with a page number in the
+/// address, a template with `{page}`.
+String? _templateFor(String url) {
+  final t = pageNumberUrl(url, 999999);
+  return t?.replaceAll('999999', '{page}');
+}
