@@ -479,4 +479,16 @@ void main() {
       expect(volumeLabel('[A] Summer Story Vol. 4'), '#4');
     });
   });
+
+  group('vertical Japanese bubbles', () {
+    test('columns of one bubble merge, read right to left', () {
+      final merged = mergeBubbles([
+        OcrBlock(const Rect.fromLTWH(200, 100, 30, 160), ['です']),
+        OcrBlock(const Rect.fromLTWH(240, 100, 30, 180), ['これは']),
+        OcrBlock(const Rect.fromLTWH(600, 100, 30, 150), ['別の']),
+      ]);
+      expect(merged.length, 2);
+      expect(cleanOcrText(merged.first.lines), 'これはです');
+    });
+  });
 }

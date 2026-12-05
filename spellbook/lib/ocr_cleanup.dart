@@ -26,7 +26,10 @@ List<OcrBlock> mergeBubbles(List<OcrBlock> blocks) {
         if (_sameBubble(items[i], items[j])) {
           final a = items[i];
           final b = items[j];
-          final first = a.rect.top <= b.rect.top ? a : b;
+          // Vertical text reads right to left; horizontal top to bottom.
+          final first = _isColumn(a) && _isColumn(b)
+              ? (a.rect.right >= b.rect.right ? a : b)
+              : (a.rect.top <= b.rect.top ? a : b);
           final second = identical(first, a) ? b : a;
           items[i] = OcrBlock(a.rect.expandToInclude(b.rect), [...first.lines, ...second.lines]);
           items.removeAt(j);
@@ -41,7 +44,18 @@ List<OcrBlock> mergeBubbles(List<OcrBlock> blocks) {
 
 double _lineHeight(OcrBlock b) => b.rect.height / math.max(1, b.lines.length);
 
+bool _isColumn(OcrBlock b) => b.rect.height > b.rect.width * 1.8;
+
 bool _sameBubble(OcrBlock a, OcrBlock b) {
+  // Vertical (Japanese) text: columns side by side, overlapping in height,
+  // closer than about one column width.
+  if (_isColumn(a) && _isColumn(b)) {
+    final overlapY = math.min(a.rect.bottom, b.rect.bottom) - math.max(a.rect.top, b.rect.top);
+    final shorter = math.min(a.rect.height, b.rect.height);
+    final gapX = math.max(a.rect.left, b.rect.left) - math.min(a.rect.right, b.rect.right);
+    final column = math.max(a.rect.width, b.rect.width);
+    if (overlapY >= shorter * 0.4 && gapX < column * 0.9) return true;
+  }
   final overlapX = math.min(a.rect.right, b.rect.right) - math.max(a.rect.left, b.rect.left);
   final narrower = math.min(a.rect.width, b.rect.width);
   if (narrower <= 0 || overlapX < narrower * 0.3) return false;

@@ -1,10 +1,13 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:google_mlkit_language_id/google_mlkit_language_id.dart';
 import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
 import 'package:google_mlkit_translation/google_mlkit_translation.dart';
+
+import 'package:vision_ocr/vision_ocr.dart';
 
 import 'ocr_cleanup.dart';
 
@@ -65,6 +68,13 @@ const Map<String, _Lang> _byTag = {
   'tagalog': _Lang(TextRecognitionScript.latin, 'tl'),
 };
 
+/// Apple Vision language codes for the iPhone text reader.
+const Map<String, List<String>> _visionLanguages = {
+  'japanese': ['ja-JP'],
+  'chinese': ['zh-Hans', 'zh-Hant'],
+  'korean': ['ko-KR'],
+};
+
 /// True when a comic with these language tags is already in English.
 bool isEnglish(Iterable<String> languages) => languages.contains('english');
 
@@ -113,22 +123,32 @@ class PageTranslator {
     final lang = _byTag[hint] ?? const _Lang(TextRecognitionScript.japanese, null);
     final recognizer = _recognizers.putIfAbsent(lang.script, () => TextRecognizer(script: lang.script));
 
-    final RecognizedText found;
+    // On iPhone, ML Kit only reads Latin script; Apple's own Vision reads
+    // Japanese, Chinese and Korean.
+    final useVision = Platform.isIOS && lang.script != TextRecognitionScript.latin;
+    final List<OcrBlock> raw;
     try {
-      found = await recognizer.processImage(
-        InputImage.fromBitmap(bitmap: rgba, width: w.toInt(), height: h.toInt()),
-      );
+      if (useVision) {
+        final lines = await VisionOcr.recognize(bytes, _visionLanguages[hint] ?? const []);
+        raw = [
+          for (final l in lines) OcrBlock(ui.Rect.fromLTWH(l.x, l.y, l.width, l.height), [l.text]),
+        ];
+      } else {
+        final found = await recognizer.processImage(
+          InputImage.fromBitmap(bitmap: rgba, width: w.toInt(), height: h.toInt()),
+        );
+        raw = [
+          for (final b in found.blocks) OcrBlock(b.boundingBox, [for (final l in b.lines) l.text]),
+        ];
+      }
     } catch (e) {
-      throw TranslateException('Reading the text (${lang.script.name})', e);
+      throw TranslateException('Reading the text (${useVision ? 'Apple Vision' : lang.script.name})', e);
     }
 
     // Pieces of the same speech bubble are merged, then each bubble's text
     // is cleaned up (hyphenated words, ¡ ¿ misreads, ALL CAPS) and becomes
     // one translation.
-    final bubbles = mergeBubbles([
-      for (final b in found.blocks)
-        OcrBlock(b.boundingBox, [for (final l in b.lines) l.text]),
-    ]);
+    final bubbles = mergeBubbles(raw);
     final sources = <(ui.Rect, String)>[];
     for (final b in bubbles) {
       final text = cleanOcrText(b.lines, lang: lang.code);
