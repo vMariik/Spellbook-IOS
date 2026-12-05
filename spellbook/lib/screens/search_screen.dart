@@ -33,6 +33,11 @@ class _SearchScreenState extends State<SearchScreen> {
   int _generation = 0;
   Timer? _refreshTimer;
   int _lastIndexed = -1;
+  // Results are frozen at the newest row when the search ran, so comics
+  // being indexed don't push the list around; they're counted in _newCount
+  // and shown when the person taps the "new comics" pill.
+  int? _upTo;
+  int _newCount = 0;
 
   @override
   void initState() {
@@ -92,11 +97,28 @@ class _SearchScreenState extends State<SearchScreen> {
     }
     if (total == _lastIndexed) return;
     _lastIndexed = total;
-    if (_items.length > _pageSize * 2 || _refreshTimer != null) return;
-    _refreshTimer = Timer(const Duration(seconds: 4), () {
+    if (_refreshTimer != null) return;
+    _refreshTimer = Timer(const Duration(seconds: 4), () async {
       _refreshTimer = null;
-      if (mounted && (_scroll.hasClients ? _scroll.offset < 200 : true)) _run();
+      if (!mounted) return;
+      // Nothing showing yet: just run the search.
+      if (_items.isEmpty && !_loading) {
+        _run();
+        return;
+      }
+      try {
+        final all = await db.searchCount(store.effectiveQuery(_query),
+            dedupe: store.hideDuplicates, sources: _sources, excluded: store.excludedTagList);
+        if (mounted) setState(() => _newCount = (all - _total).clamp(0, 1 << 30));
+      } catch (_) {}
     });
+  }
+
+  Future<void> _showNew() async {
+    if (_scroll.hasClients) {
+      await _scroll.animateTo(0, duration: const Duration(milliseconds: 300), curve: Curves.easeOut);
+    }
+    await _run();
   }
 
   void _onScroll() {
@@ -176,7 +198,10 @@ class _SearchScreenState extends State<SearchScreen> {
     _storeSig =
         '${store.enabledSourceNames.keys.join(',')}|${store.excludedTags.join(' ')}|${store.sort}|${store.defaultTag}|${store.hideDuplicates}';
     final gen = ++_generation;
+    _upTo = await db.lastRow();
+    if (gen != _generation) return;
     setState(() {
+      _newCount = 0;
       _items.clear();
       _end = false;
       _loading = false;
@@ -189,7 +214,10 @@ class _SearchScreenState extends State<SearchScreen> {
     await _loadMore();
     if (_webOn) {
       final added = await _webFetch(gen, first: true);
-      if (added && gen == _generation) await _reload(gen, _pageSize);
+      if (added && gen == _generation) {
+        _upTo = await db.lastRow();
+        await _reload(gen, _pageSize);
+      }
     }
   }
 
@@ -197,6 +225,7 @@ class _SearchScreenState extends State<SearchScreen> {
     try {
       final total = await db.searchCount(store.effectiveQuery(_query),
           dedupe: store.hideDuplicates,
+          upTo: _upTo,
           sources: _sources, excluded: store.excludedTagList);
       if (gen == _generation && mounted) setState(() => _total = total);
     } catch (_) {}
@@ -207,6 +236,7 @@ class _SearchScreenState extends State<SearchScreen> {
     await _count(gen);
     final page = await db.search(
       dedupe: store.hideDuplicates,
+      upTo: _upTo,
       store.effectiveQuery(_query),
       sources: _sources,
       excluded: store.excludedTagList,
@@ -274,6 +304,7 @@ class _SearchScreenState extends State<SearchScreen> {
     try {
       final page = await db.search(
       dedupe: store.hideDuplicates,
+        upTo: _upTo,
         store.effectiveQuery(_query),
         sources: _sources,
         excluded: store.excludedTagList,
@@ -291,6 +322,7 @@ class _SearchScreenState extends State<SearchScreen> {
       if (_end && _webOn && _webHasMore && !_webBusy && store.sort != 'random') {
         final added = await _webFetch(gen, first: false);
         if (added && gen == _generation) {
+          _upTo = await db.lastRow();
           await _reload(gen, _items.length + _pageSize);
         }
       }
@@ -331,19 +363,53 @@ class _SearchScreenState extends State<SearchScreen> {
             : 'No search results found :(',
       );
     } else {
-      body = RefreshIndicator(
-        onRefresh: _run,
-        child: articleView(
-          items: _items,
-          mode: store.displayMode,
-          controller: _scroll,
-          footer: _loading
-              ? const Padding(
-                  padding: EdgeInsets.all(24),
-                  child: Center(child: CircularProgressIndicator()),
-                )
-              : const SizedBox(height: 24),
-        ),
+      body = Stack(
+        children: [
+          RefreshIndicator(
+            onRefresh: _run,
+            child: articleView(
+              items: _items,
+              mode: store.displayMode,
+              controller: _scroll,
+              footer: _loading
+                  ? const Padding(
+                      padding: EdgeInsets.all(24),
+                      child: Center(child: CircularProgressIndicator()),
+                    )
+                  : const SizedBox(height: 24),
+            ),
+          ),
+          Positioned(
+            top: 8,
+            left: 0,
+            right: 0,
+            child: Center(
+              child: AnimatedSwitcher(
+                duration: const Duration(milliseconds: 250),
+                transitionBuilder: (c, a) => FadeTransition(
+                  opacity: a,
+                  child: SlideTransition(
+                    position: Tween(begin: const Offset(0, -0.5), end: Offset.zero).animate(a),
+                    child: c,
+                  ),
+                ),
+                child: _newCount == 0
+                    ? const SizedBox.shrink()
+                    : FilledButton.icon(
+                        key: const ValueKey('new'),
+                        style: FilledButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          shape: const StadiumBorder(),
+                          elevation: 3,
+                        ),
+                        onPressed: _showNew,
+                        icon: const Icon(Icons.arrow_upward, size: 18),
+                        label: Text('$_newCount new ${_newCount == 1 ? 'comic' : 'comics'}'),
+                      ),
+              ),
+            ),
+          ),
+        ],
       );
     }
 

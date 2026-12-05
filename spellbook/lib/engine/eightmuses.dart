@@ -156,8 +156,8 @@ class EightMusesEngine extends SiteEngine {
     final parents = (d['parents'] as List?) ?? const [];
     return Detail(
       tags: [
-        if (parents.isNotEmpty) Tag('artist', (parents.first as Map)['displayName'].toString().toLowerCase())
-        else if (d['album'] is Map) Tag('artist', (d['album']['displayName'] ?? '').toString().toLowerCase()),
+        if (parents.isNotEmpty) Tag('artist', eightMusesArtist((parents.first as Map)['displayName'].toString()))
+        else if (d['album'] is Map) Tag('artist', eightMusesArtist((d['album']['displayName'] ?? '').toString())),
       ],
       chapters: chapters,
     );
@@ -235,8 +235,16 @@ Article eightMusesArticle(Map<String, dynamic> d, String sourceId) {
   var parents = [
     for (final p in (d['parents'] as List?) ?? const []) (p as Map)['displayName']?.toString() ?? '',
   ];
-  // "Various Authors" holds one folder per artist.
-  if (parents.length >= 2 && parents.first.toLowerCase() == 'various authors') {
+  // Collections and publishers hold one folder per artist: the artist is
+  // the next level down.
+  String? group;
+  var english = false;
+  if (parents.length >= 2 && eightMusesCollection(parents.first)) {
+    final top = parents.first.toLowerCase();
+    english = top.contains('english');
+    if (!top.contains('various') && !top.contains('collection') && !top.contains('hentai and manga')) {
+      group = eightMusesArtist(parents.first);
+    }
     parents = parents.sublist(1);
   }
   final name = (album['displayName'] ?? '').toString();
@@ -245,7 +253,9 @@ Article eightMusesArticle(Map<String, dynamic> d, String sourceId) {
   final pics = (d['pictures'] as List?) ?? const [];
   final coverUri = pics.isEmpty ? null : (pics.first as Map)['publicUri']?.toString();
   final tags = <Tag>[
-    if (parents.isNotEmpty && parents.first.isNotEmpty) Tag('artist', parents.first.toLowerCase()),
+    if (parents.isNotEmpty && parents.first.isNotEmpty) Tag('artist', eightMusesArtist(parents.first)),
+    if (group != null) Tag('group', group),
+    if (english) const Tag('language', 'english'),
     if (parents.length >= 2) Tag('series', parents[1].toLowerCase()),
     if (artwork) const Tag('type', 'image set'),
     for (final t in (d['tags'] as List?) ?? const [])
@@ -259,4 +269,30 @@ Article eightMusesArticle(Map<String, dynamic> d, String sourceId) {
     cover: coverUri == null ? '' : '${EightMusesEngine.root}/image/th/$coverUri.jpg',
     tags: tags,
   );
+}
+
+/// Top-level folders that hold many artists rather than being one.
+bool eightMusesCollection(String name) {
+  final n = name.toLowerCase().trim();
+  return n.endsWith('collection') ||
+      n.endsWith('collections') ||
+      const {
+        'various authors',
+        'hentai and manga english',
+        'renderotica comics',
+        '8muses comics',
+        'affect3d comics',
+        'y3df - your3dfantasy.com comics',
+        'fansadox comics',
+        'kirtu.com comics',
+        'slipshine comics',
+        'palcomix comics',
+        'allporncomics.com comics',
+      }.contains(n);
+}
+
+/// "MilfToon Comics" → "milftoon": the folder name without the "Comics" suffix.
+String eightMusesArtist(String folder) {
+  final n = folder.toLowerCase().replaceAll(RegExp(r'\s+(comics?|comix|collection)$'), '').trim();
+  return n.isEmpty ? folder.toLowerCase() : n;
 }

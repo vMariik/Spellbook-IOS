@@ -188,9 +188,55 @@ class AppDb {
         (r['total'] as num?)?.toInt() ?? 0, (r['done'] as num?)?.toInt() ?? 0);
   }
 
+  /// The newest row so far: a search limited to rows up to it stays the
+  /// same while indexing adds more, so scrolling never jumps.
+  Future<int> lastRow() async {
+    final r = await _d.rawQuery('SELECT MAX(rowid) AS m FROM articles');
+    return (r.first['m'] as int?) ?? 0;
+  }
+
+  SqlWhere _cut(SqlWhere w, int? upTo) =>
+      upTo == null ? w : SqlWhere('(${w.sql}) AND a.rowid <= ?', [...w.args, upTo]);
+
   Future<int> maxOrder() async {
     final rows = await _d.rawQuery('SELECT MAX(added) AS m FROM articles');
     return (rows.first['m'] as num?)?.toInt() ?? 0;
+  }
+
+  /// Merges a pack (see packs.dart) into the index of [sourceId]. Its comics
+  /// go above everything already indexed, in the site's order. Returns how
+  /// many were new.
+  Future<int> importPack(String sourceId, String path) async {
+    final before = (await _d.rawQuery('SELECT COUNT(*) AS c FROM articles WHERE source_id = ?', [sourceId]))
+        .first['c'] as int;
+    final top = await maxOrder();
+    await _d.execute('ATTACH DATABASE ? AS pack', [path]);
+    try {
+      final maxOrd = ((await _d.rawQuery('SELECT MAX(ord) AS m FROM pack.articles')).first['m'] as int?) ?? 0;
+      final base = top + maxOrd + 1000;
+      await _d.transaction((txn) async {
+        // The pack's tags are the complete ones: they replace what an earlier
+        // on-phone index saved for the same comics.
+        await txn.execute(
+          "DELETE FROM tags WHERE article_key IN (SELECT ? || '::' || url FROM pack.articles)",
+          [sourceId],
+        );
+        await txn.execute(
+          'INSERT OR REPLACE INTO articles(key, source_id, url, title, title_lc, cover, detail, added, dup) '
+          "SELECT ? || '::' || url, ?, url, title, title_lc, cover, detail, ? - ord, dup FROM pack.articles",
+          [sourceId, sourceId, base],
+        );
+        await txn.execute(
+          "INSERT OR IGNORE INTO tags(article_key, ns, name) SELECT ? || '::' || url, ns, name FROM pack.tags",
+          [sourceId],
+        );
+      });
+    } finally {
+      await _d.execute('DETACH DATABASE pack');
+    }
+    final after = (await _d.rawQuery('SELECT COUNT(*) AS c FROM articles WHERE source_id = ?', [sourceId]))
+        .first['c'] as int;
+    return after - before;
   }
 
   Future<void> deleteSource(String sourceId) => _d.transaction((txn) async {
@@ -236,8 +282,9 @@ class AppDb {
     int limit = 60,
     int offset = 0,
     bool dedupe = false,
+    int? upTo,
   }) async {
-    final where = buildWhere(parseQuery(query), sources: sources, excluded: excluded);
+    final where = _cut(buildWhere(parseQuery(query), sources: sources, excluded: excluded), upTo);
     final List<Map<String, Object?>> rows;
     if (dedupe) {
       // One row per duplicate group: the newest copy (SQLite returns the
@@ -273,8 +320,9 @@ class AppDb {
     required Map<String, String> sources,
     List<Tag> excluded = const [],
     bool dedupe = false,
+    int? upTo,
   }) async {
-    final where = buildWhere(parseQuery(query), sources: sources, excluded: excluded);
+    final where = _cut(buildWhere(parseQuery(query), sources: sources, excluded: excluded), upTo);
     final rows = await _d.rawQuery(
         'SELECT COUNT(${dedupe ? 'DISTINCT $_group' : '*'}) AS c FROM articles a WHERE ${where.sql}',
         where.args);

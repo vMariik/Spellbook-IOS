@@ -94,13 +94,34 @@ class Indexer extends ChangeNotifier {
       await Future<void>.delayed(const Duration(milliseconds: 200));
     }
     await db.deleteSource(s.id);
-    for (final k in ['listDone', 'nextUrl', 'page', 'paused']) {
+    for (final k in ['listDone', 'nextUrl', 'page', 'paused', 'nextOrder']) {
       s.profile.remove(k);
     }
     store.saveSources();
     await refreshCounts(s.id);
     notifyListeners();
     unawaited(run(s));
+  }
+
+  /// After a pack was merged: the site's list counts as read up to the
+  /// pack's date, so the next update only looks for newer comics.
+  Future<void> afterPack(SourceConfig s, DateTime made) async {
+    _stop.add(s.id);
+    while (_running.contains(s.id)) {
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+    }
+    _order = await db.maxOrder();
+    s.profile
+      ..['listDone'] = true
+      ..['lastUpdate'] = made.millisecondsSinceEpoch
+      ..remove('nextUrl')
+      ..remove('page')
+      ..remove('nextOrder')
+      ..remove('paused');
+    store.saveSources();
+    await refreshCounts(s.id);
+    notifyListeners();
+    unawaited(update(s));
   }
 
   Future<void> forget(String id) async {
@@ -145,7 +166,10 @@ class Indexer extends ChangeNotifier {
         var emptyPages = 0;
         // New comics get sort values above everything already indexed, in
         // the order the site lists them.
-        final runTop = _order + 1000000;
+        // A listing that was interrupted carries on just below where it
+        // stopped, so the catalog keeps the site's order.
+        final resumeAt = (s.profile['nextOrder'] as num?)?.toInt();
+        final runTop = (!update && resumeAt != null) ? resumeAt : _order + 1000000;
         var seq = 0;
         while (!_stop.contains(s.id) && page <= engine.maxListPages) {
           final res = await _retry(s.id, () => engine.listPage(url, page));
@@ -183,14 +207,16 @@ class Indexer extends ChangeNotifier {
           if (!update) {
             s.profile['nextUrl'] = url;
             s.profile['page'] = page;
+            s.profile['nextOrder'] = runTop - seq;
             store.saveSources(notify: false);
           }
           if (url == null) break;
           await Future<void>.delayed(const Duration(milliseconds: 700));
         }
-        _order = runTop;
+        if (runTop > _order) _order = runTop;
         if (_stop.contains(s.id)) return;
         s.profile['listDone'] = true;
+        s.profile.remove('nextOrder');
         s.profile.remove('nextUrl');
         s.profile.remove('page');
         store.saveSources(notify: false);

@@ -532,7 +532,7 @@ void main() {
       expect(d['album']['displayName'], 'Issue 3');
       final a = eightMusesArticle(d, 'em');
       expect(a.title, 'B - Issue 3');
-      expect(a.tags.map((t) => t.token), ['artist:jab_comics', 'series:ay_papi', 'tag:milf']);
+      expect(a.tags.map((t) => t.token), ['artist:jab', 'series:ay_papi', 'tag:milf']);
       expect(a.cover, 'https://comics.8muses.com/image/th/xyz.jpg');
       expect(eightMusesTitle('MilfToon-Comics/Lemonade/Lemonade-1', 'Lemonade 1'), 'Lemonade 1');
     });

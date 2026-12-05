@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../db.dart';
@@ -5,6 +7,7 @@ import '../engine/detect.dart';
 import '../indexer.dart';
 import '../models.dart';
 import '../net.dart';
+import '../packs.dart';
 import '../store.dart';
 import '../widgets.dart';
 import 'site_browser.dart';
@@ -134,6 +137,12 @@ class SourcesScreen extends StatelessWidget {
           children: [
             ListTile(title: Text(s.name), subtitle: Text(s.url)),
             ListTile(
+              leading: const Icon(Icons.download_for_offline_outlined),
+              title: const Text('Download ready-made index'),
+              subtitle: const Text('Get the whole catalog at once instead of indexing page by page'),
+              onTap: () => Navigator.pop(ctx, 'pack'),
+            ),
+            ListTile(
               leading: const Icon(Icons.sync),
               title: const Text('Update now'),
               subtitle: const Text('Look for new comics and finish reading tags'),
@@ -183,6 +192,8 @@ class SourcesScreen extends StatelessWidget {
     );
     if (!context.mounted || action == null) return;
     switch (action) {
+      case 'pack':
+        await _downloadPack(context, s);
       case 'update':
         indexer.update(s);
       case 'pause':
@@ -200,6 +211,143 @@ class SourcesScreen extends StatelessWidget {
       case 'delete':
         await _delete(context, s);
     }
+  }
+
+  Future<void> _downloadPack(BuildContext context, SourceConfig s) async {
+    List<PackInfo> packs;
+    try {
+      packs = await packsFor(s);
+    } catch (e) {
+      if (!context.mounted) return;
+      _message(context, 'Ready-made index', friendlyError(e));
+      return;
+    }
+    if (!context.mounted) return;
+    if (packs.isEmpty) {
+      _message(context, 'Ready-made index',
+          "There isn't a ready-made index for ${s.name} yet. It keeps indexing on the phone as usual.");
+      return;
+    }
+    final installed = {...((s.profile['packInstalled'] as List?) ?? const []).map((e) => '$e')};
+    final picked = <String>{
+      for (final pk in packs)
+        if (packs.length == 1 || pk.recommended) pk.id,
+    };
+    final chosen = await showModalBottomSheet<List<PackInfo>>(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheet) {
+          final size = packs.where((pk) => picked.contains(pk.id)).fold<int>(0, (n, pk) => n + pk.bytes);
+          return SafeArea(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 16, 20, 4),
+                  child: Text('Ready-made index for ${s.name}',
+                      style: Theme.of(ctx).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+                  child: Text(
+                    'Made ${_ago(packs.first.created)}. Spellbook adds anything newer by itself afterwards. '
+                    'Use Wi-Fi for big downloads.',
+                    style: Theme.of(ctx).textTheme.bodySmall,
+                  ),
+                ),
+                Flexible(
+                  child: ListView(
+                    shrinkWrap: true,
+                    children: [
+                      for (final pk in packs)
+                        CheckboxListTile(
+                          value: picked.contains(pk.id),
+                          onChanged: (v) => setSheet(() => v == true ? picked.add(pk.id) : picked.remove(pk.id)),
+                          title: Text(pk.label.isEmpty ? s.name : pk.label),
+                          subtitle: Text('${_n(pk.comics)} comics · ${pk.size}'
+                              '${installed.contains(pk.id) ? ' · already downloaded' : ''}'),
+                        ),
+                    ],
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
+                  child: SizedBox(
+                    width: double.infinity,
+                    child: FilledButton.icon(
+                      onPressed: picked.isEmpty
+                          ? null
+                          : () => Navigator.pop(ctx, [for (final pk in packs) if (picked.contains(pk.id)) pk]),
+                      icon: const Icon(Icons.download),
+                      label: Text('Download ${size == 0 ? '' : '(${PackInfo({'id': '', 'host': '', 'bytes': size}).size})'}'),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+    if (chosen == null || chosen.isEmpty || !context.mounted) return;
+    final stage = ValueNotifier<(String, double)>(('Starting', 0));
+    var dialogOpen = true;
+    unawaited(showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => PopScope(
+        canPop: false,
+        child: AlertDialog(
+          title: const Text('Ready-made index'),
+          content: ValueListenableBuilder<(String, double)>(
+            valueListenable: stage,
+            builder: (_, v, __) => Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(v.$1),
+                const SizedBox(height: 12),
+                LinearProgressIndicator(value: v.$1.startsWith('Downloading') ? v.$2 : null),
+                const SizedBox(height: 8),
+                const Text('Keep Spellbook open until this finishes.', style: TextStyle(fontSize: 12)),
+              ],
+            ),
+          ),
+        ),
+      ),
+    ).whenComplete(() => dialogOpen = false));
+    String result;
+    try {
+      final added = await installPacks(s, chosen, (t, f) => stage.value = (t, f));
+      notePack(s, {...packs.where((pk) => installed.contains(pk.id)), ...chosen}.toList());
+      result = 'Added ${_n(added)} comics to ${s.name}. It\'s now checking the site for anything newer.';
+    } catch (e) {
+      result = 'The download didn\'t finish: ${friendlyError(e)}\nNothing was lost; you can try again.';
+    }
+    if (context.mounted && dialogOpen) Navigator.of(context, rootNavigator: true).pop();
+    if (context.mounted) _message(context, 'Ready-made index', result);
+  }
+
+  static String _n(int n) => n.toString().replaceAllMapped(RegExp(r'\B(?=(\d{3})+(?!\d))'), (_) => ',');
+
+  static String _ago(DateTime t) {
+    final d = DateTime.now().difference(t);
+    if (d.inDays >= 2) return '${d.inDays} days ago';
+    if (d.inHours >= 2) return '${d.inHours} hours ago';
+    return 'today';
+  }
+
+  void _message(BuildContext context, String title, String text) {
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(title),
+        content: Text(text),
+        actions: [FilledButton(onPressed: () => Navigator.pop(ctx), child: const Text('OK'))],
+      ),
+    );
   }
 
   Future<void> _rename(BuildContext context, SourceConfig s) async {
@@ -316,6 +464,29 @@ class SourcesScreen extends StatelessWidget {
                             },
                           ),
                         ),
+                        if (!hasPack(s))
+                          FutureBuilder<List<PackInfo>>(
+                            future: availablePacks().catchError((_) => <PackInfo>[]),
+                            builder: (context, snap) {
+                              final host = normalizeHost(s.url);
+                              final match = (snap.data ?? const <PackInfo>[])
+                                  .where((pk) => host == pk.host || host.endsWith('.${pk.host}'))
+                                  .toList();
+                              if (match.isEmpty) return const SizedBox.shrink();
+                              final comics = match.fold<int>(0, (n, pk) => n + pk.comics);
+                              return Padding(
+                                padding: const EdgeInsets.fromLTRB(72, 0, 16, 8),
+                                child: Align(
+                                  alignment: Alignment.centerLeft,
+                                  child: FilledButton.tonalIcon(
+                                    onPressed: () => _downloadPack(context, s),
+                                    icon: const Icon(Icons.download_for_offline_outlined, size: 18),
+                                    label: Text('Get ready-made index (${_n(comics)} comics)'),
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
                         if (progress != -1.0)
                           Padding(
                             padding: const EdgeInsets.symmetric(horizontal: 16),
