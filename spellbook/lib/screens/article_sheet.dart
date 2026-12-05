@@ -45,6 +45,7 @@ class _ArticleSheetState extends State<_ArticleSheet> {
   List<Chapter>? _chapters;
   int? _pageCount;
   Map<String, List<Article>>? _versions;
+  List<Article> _volumes = const [];
   bool _searchingSites = false;
   String? _error;
   String? _verifyOrigin;
@@ -97,7 +98,13 @@ class _ArticleSheetState extends State<_ArticleSheet> {
   Future<void> _findLocal() async {
     try {
       final v = await localVersions(a, _tags);
-      if (mounted) setState(() => _versions = v);
+      final vols = await localVolumes(a, _tags);
+      if (mounted) {
+        setState(() {
+          _versions = v;
+          _volumes = vols;
+        });
+      }
     } catch (_) {}
   }
 
@@ -105,7 +112,13 @@ class _ArticleSheetState extends State<_ArticleSheet> {
     setState(() => _searchingSites = true);
     try {
       final v = await siteVersions(a, _tags);
-      if (mounted) setState(() => _versions = v);
+      final vols = await localVolumes(a, _tags);
+      if (mounted) {
+        setState(() {
+          _versions = v;
+          _volumes = vols;
+        });
+      }
     } catch (_) {
     } finally {
       if (mounted) setState(() => _searchingSites = false);
@@ -188,6 +201,64 @@ class _ArticleSheetState extends State<_ArticleSheet> {
                         label: const Text('Search sites'),
                       ),
               ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// The series' volumes in order, as small covers; this comic is marked.
+  Widget _volumesRow(ThemeData theme) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 0, 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('Other volumes',
+              style: theme.textTheme.labelMedium?.copyWith(color: theme.colorScheme.outline)),
+          const SizedBox(height: 8),
+          SizedBox(
+            height: 150,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.only(right: 16),
+              itemCount: _volumes.length,
+              separatorBuilder: (_, __) => const SizedBox(width: 10),
+              itemBuilder: (context, i) {
+                final v = _volumes[i];
+                final current = v.key == a.key;
+                final label = current ? 'This one' : (volumeLabel(v.title) ?? v.title);
+                return GestureDetector(
+                  onTap: current ? null : () => showArticleSheet(context, v),
+                  child: SizedBox(
+                    width: 84,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Expanded(
+                          child: Container(
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(6),
+                              border: current
+                                  ? Border.all(color: theme.colorScheme.primary, width: 2)
+                                  : null,
+                            ),
+                            child: Thumbnail(article: v, radius: 5),
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.labelSmall?.copyWith(
+                                color: current ? theme.colorScheme.primary : null,
+                                fontWeight: current ? FontWeight.w600 : null)),
+                      ],
+                    ),
+                  ),
+                );
+              },
             ),
           ),
         ],
@@ -438,6 +509,7 @@ class _ArticleSheetState extends State<_ArticleSheet> {
     if (!_tags.any((t) => t.ns == 'language')) children.add(_versionsRow(theme));
 
     children.add(const Divider(height: 28));
+    if (_volumes.length > 1) children.add(_volumesRow(theme));
 
     if (_error != null) {
       children.add(Padding(

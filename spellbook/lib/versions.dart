@@ -94,7 +94,10 @@ Future<Map<String, List<Article>>> siteVersions(Article a, List<Tag> tags) async
           for (final q in {query, titleWords}) {
             if (q.isEmpty) continue;
             final r = await engine.webSearch(q, null);
-            final keep = [for (final x in r.items) if (sameComic(a.title, x.title)) x];
+            final keep = [
+              for (final x in r.items)
+                if (sameComic(a.title, x.title) || sameSeries(a.title, x.title)) x,
+            ];
             if (keep.isNotEmpty) {
               await db.addListed(keep, order: () => top - (seq++), detailDone: !engine.needsDetail);
               break;
@@ -127,4 +130,114 @@ Map<String, List<Article>> _byLanguage(Iterable<Article> items, String own) {
   final keys = out.keys.toList()
     ..sort((x, y) => x == own ? -1 : (y == own ? 1 : x.compareTo(y)));
   return {for (final k in keys) k: out[k]!};
+}
+
+
+// ---------------------------------------------------------------------------
+// Other volumes of a series
+
+const Set<String> _volumeWords = {
+  'vol', 'volume', 'ch', 'chapter', 'chap', 'part', 'pt', 'ep', 'episode',
+  'no', 'act', 'book', 'season', 'story', 'kan', 'wa', 'hen',
+  'zenpen', 'chuuhen', 'kouhen', 'kohen', 'joukan', 'gekan', 'final',
+};
+
+final RegExp _roman = RegExp(r'^(i|ii|iii|iv|v|vi|vii|viii|ix|x|xi|xii)$');
+
+/// The title with volume/part markers removed: what all volumes share.
+String seriesKey(String title) {
+  final core = coreTitle(title.replaceAll('前編', ' zenpen ').replaceAll('後編', ' kouhen ')
+      .replaceAll('中編', ' chuuhen '));
+  return core
+      .split(' ')
+      .where((w) =>
+          w.isNotEmpty &&
+          !RegExp(r'^\d+$').hasMatch(w) &&
+          !_roman.hasMatch(w) &&
+          !_volumeWords.contains(w))
+      .join(' ');
+}
+
+/// Another volume or part of the same series (not the same comic).
+bool sameSeries(String a, String b) {
+  final ka = seriesKey(a).split(' ').where((w) => w.length > 1).toSet();
+  final kb = seriesKey(b).split(' ').where((w) => w.length > 1).toSet();
+  if (ka.isEmpty || kb.isEmpty) return false;
+  final common = ka.intersection(kb).length;
+  if (common / ka.union(kb).length < 0.8) return false;
+  return !sameComic(a, b);
+}
+
+/// Japanese part words: 1st half, middle, 2nd half.
+int? _partOf(String title) {
+  final t = title.toLowerCase();
+  if (t.contains('zenpen') || title.contains('前編') || t.contains('joukan') || title.contains('上巻')) return 1;
+  if (t.contains('chuuhen') || title.contains('中編')) return 2;
+  if (t.contains('kouhen') || t.contains('kohen') || title.contains('後編') || t.contains('gekan') || title.contains('下巻')) {
+    return 3;
+  }
+  return null;
+}
+
+/// The volume number in a title (null if none), ignoring part words.
+double? _baseNumber(String title) {
+  final t = title.replaceAll(RegExp(r'\[[^\]]*\]|\([^)]*\)|\{[^}]*\}'), ' ').split(RegExp(r'\s[|｜]\s')).first.toLowerCase();
+  final marked = RegExp(r'(?:vol(?:ume)?|ch(?:apter)?|part|pt|ep(?:isode)?|act|book|no)\.?\s*#?(\d+(?:\.\d+)?)')
+      .firstMatch(t);
+  if (marked != null) return double.tryParse(marked.group(1)!);
+  final words = t.split(RegExp(r'[^a-z0-9.]+')).map((w) => w.replaceAll(RegExp(r'^\.+|\.+$'), '')).where((w) => w.isNotEmpty).toList();
+  for (final w in words.reversed) {
+    final n = double.tryParse(w);
+    if (n != null && n < 1000) return n;
+    if (_roman.hasMatch(w)) {
+      const values = ['i', 'ii', 'iii', 'iv', 'v', 'vi', 'vii', 'viii', 'ix', 'x', 'xi', 'xii'];
+      return values.indexOf(w) + 1.0;
+    }
+  }
+  return null;
+}
+
+/// A sort value for a volume: "3 Zenpen" → 3.1, "Kouhen" → 2,
+/// "Vol. 4" → 4 (null if the title has no number or part word).
+double? volumeNumber(String title) {
+  final base = _baseNumber(title);
+  final part = _partOf(title);
+  if (base != null && part != null) return base + part / 10;
+  if (part != null) return part == 1 ? 1 : (part == 2 ? 1.5 : 2);
+  return base;
+}
+
+/// A short label: "#3", "#3 · Part 1", "Part 2".
+String? volumeLabel(String title) {
+  final base = _baseNumber(title);
+  final part = _partOf(title);
+  final partText = part == null ? null : (part == 1 ? 'Part 1' : (part == 2 ? 'Middle' : 'Part 2'));
+  if (base != null) {
+    final n = base == base.roundToDouble() ? '${base.toInt()}' : '$base';
+    return partText == null ? '#$n' : '#$n · $partText';
+  }
+  return partText;
+}
+
+/// The series this comic belongs to (including itself), in order, from
+/// the local index. Only volumes in the comic's own language (or with no
+/// language tag). Empty when no other volume is known.
+Future<List<Article>> localVolumes(Article a, List<Tag> tags) async {
+  final own = languageOf(tags);
+  final found = <String, Article>{};
+  for (final q in _queries(a, tags)) {
+    final results = await db.search(q, sources: store.enabledSourceNames, limit: 400);
+    for (final r in results) {
+      if (r.key == a.key || !sameSeries(a.title, r.title)) continue;
+      final lang = languageOf(r.tags);
+      if (own != 'unknown' && lang != 'unknown' && lang != own) continue;
+      // One copy per volume number (the same volume can be on several sites).
+      found.putIfAbsent('${volumeNumber(r.title) ?? r.title}', () => r);
+    }
+  }
+  if (found.isEmpty) return const [];
+  found.remove('${volumeNumber(a.title) ?? a.title}');
+  final all = [a, ...found.values];
+  all.sort((x, y) => (volumeNumber(x.title) ?? 1).compareTo(volumeNumber(y.title) ?? 1));
+  return all;
 }

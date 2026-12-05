@@ -1,7 +1,7 @@
 name: folio_reader
 description: Spellbook, a comic reader that indexes the sites you add, with tag search.
 publish_to: 'none'
-version: 2.5.0+8
+version: 2.6.0+9
 
 environment:
   sdk: ^3.4.0

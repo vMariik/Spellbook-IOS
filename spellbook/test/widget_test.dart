@@ -455,4 +455,28 @@ void main() {
       expect(sameComic('[A] Ai Tokidoki Bonyuu', '[A] Something Else Entirely'), isFalse);
     });
   });
+
+  group('series volumes', () {
+    test('volumes of one series, not the same comic or other series', () {
+      expect(sameSeries('[A] Ai Tokidoki Bonyuu [English]', '[A] Ai Tokidoki Bonyuu 2 [English]'), isTrue);
+      expect(sameSeries('[A] Summer Story Ch. 1', '[A] Summer Story Ch. 3'), isTrue);
+      expect(sameSeries('[A] Hime Zenpen', '[A] Hime Kouhen'), isTrue);
+      expect(sameSeries('[A] Ai Tokidoki Bonyuu [English]', '[A] Ai Tokidoki Bonyuu [Spanish]'), isFalse);
+      expect(sameSeries('[A] Summer Story 2', '[A] Winter Tale 2'), isFalse);
+    });
+
+    test('volume numbers for ordering', () {
+      expect(volumeNumber('[A] Summer Story Vol. 3 [English]'), 3);
+      expect(volumeNumber('[A] Summer Story Ch.12'), 12);
+      expect(volumeNumber('[A] Summer Story 2 (C99)'), 2);
+      expect(volumeNumber('[A] Summer Story II'), 2);
+      expect(volumeNumber('[A] Hime Kouhen'), 2);
+      expect(volumeNumber('[A] Hime 前編'), 1);
+      expect(volumeNumber('[A] Summer Story'), isNull);
+      expect(volumeNumber('[A] Joshi Volley-bu JK, Netorareru. 3 Zenpen [English]'), 3.1);
+      expect(volumeLabel('[A] Joshi Volley-bu JK, Netorareru. 3 Zenpen [English]'), '#3 · Part 1');
+      expect(volumeLabel('[A] Hime Kouhen'), 'Part 2');
+      expect(volumeLabel('[A] Summer Story Vol. 4'), '#4');
+    });
+  });
 }
