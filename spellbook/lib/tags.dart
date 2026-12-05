@@ -109,3 +109,29 @@ const Set<String> pictureSetTags = {
 bool isPictureSet(Iterable<Tag> tags) => tags.any((t) =>
     (t.ns == 'type' && pictureSetTypes.contains(normalizeType(t.name))) ||
     (t.ns != 'type' && pictureSetTags.contains(t.name.toLowerCase().replaceAll('_', ' '))));
+
+
+/// Some sites (HentaiFox and its sisters) list several languages per
+/// comic: "english" on nearly everything, plus the original's language.
+/// Keeps the one language the comic is actually in:
+///  * a language other than English/Japanese wins (spanish, chinese, …);
+///  * else English when marked translated or the title isn't Japanese;
+///  * else Japanese.
+List<Tag> keepReadingLanguage(List<Tag> tags, String title) {
+  final langs = [for (final t in tags) if (t.ns == 'language') t.name];
+  if (langs.length <= 1) return tags;
+  final translated = tags.any((t) => t.name == 'translated');
+  final others = langs.where((l) => l != 'english' && l != 'japanese').toList();
+  String keep;
+  if (others.isNotEmpty) {
+    keep = others.first;
+  } else if (translated || !RegExp(r'[぀-ヿ一-鿿]').hasMatch(title)) {
+    keep = langs.contains('english') ? 'english' : langs.first;
+  } else {
+    keep = 'japanese';
+  }
+  return [
+    for (final t in tags)
+      if (t.ns != 'language' || t.name == keep) t,
+  ];
+}

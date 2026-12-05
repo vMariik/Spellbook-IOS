@@ -29,13 +29,36 @@ class AppDb {
     final path = p.join(await getDatabasesPath(), 'folio_index.db');
     _db = await openDatabase(
       path,
-      version: 2,
+      version: 3,
       onUpgrade: (d, from, to) async {
         if (from < 2) {
           // Violet's namespaces: mixed/other → tag; "artist cg" → artistcg.
           await d.execute("UPDATE OR IGNORE tags SET ns = 'tag' WHERE ns IN ('mixed', 'other')");
           await d.execute("DELETE FROM tags WHERE ns IN ('mixed', 'other')");
           await d.execute("UPDATE OR IGNORE tags SET name = REPLACE(name, ' ', '') WHERE ns = 'type'");
+        }
+        if (from < 3) {
+          // One reading language per comic (HentaiFox tags nearly everything
+          // "english" too).
+          final rows = await d.rawQuery(
+              "SELECT article_key FROM tags WHERE ns = 'language' GROUP BY article_key HAVING COUNT(*) > 1");
+          for (final r in rows) {
+            final key = r['article_key'] as String;
+            final title = (await d.rawQuery('SELECT title FROM articles WHERE key = ?', [key]))
+                    .firstOrNull?['title'] as String? ??
+                '';
+            final tags = [
+              for (final t in await d.rawQuery('SELECT ns, name FROM tags WHERE article_key = ?', [key]))
+                Tag(t['ns'] as String, t['name'] as String),
+            ];
+            final keep = keepReadingLanguage(tags, title);
+            for (final t in tags) {
+              if (t.ns == 'language' && !keep.contains(t)) {
+                await d.rawDelete(
+                    "DELETE FROM tags WHERE article_key = ? AND ns = 'language' AND name = ?", [key, t.name]);
+              }
+            }
+          }
         }
       },
       onCreate: (d, v) async {
@@ -109,7 +132,13 @@ class AppDb {
     return _d.transaction((txn) async {
       final clean = violetTags(tags);
       if (clean.isNotEmpty) {
-        await txn.rawDelete('DELETE FROM tags WHERE article_key = ?', [key]);
+        // Character tags may come from a site's character pages rather than
+        // the comic's own page (MultPorn): keep them unless replaced.
+        await txn.rawDelete(
+            clean.any((t) => t.ns == 'character')
+                ? 'DELETE FROM tags WHERE article_key = ?'
+                : "DELETE FROM tags WHERE article_key = ? AND ns != 'character'",
+            [key]);
         for (final t in clean) {
           await txn.rawInsert(
               'INSERT OR IGNORE INTO tags(article_key, ns, name) VALUES(?,?,?)',

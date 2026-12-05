@@ -82,7 +82,7 @@ class _ArticleSheetState extends State<_ArticleSheet> {
       setState(() {
         _chapters = d.chapters;
         _pageCount = d.pageCount;
-        if (d.tags.isNotEmpty) _tags = violetTags(d.tags);
+        if (d.tags.isNotEmpty) _tags = keepReadingLanguage(violetTags(d.tags), a.title);
       });
       _findLocal();
     } catch (e) {

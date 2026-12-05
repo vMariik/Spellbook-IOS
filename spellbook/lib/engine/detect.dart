@@ -81,6 +81,24 @@ Future<DetectResult> detectSite(String input) async {
     if (first.items.isEmpty) throw SiteException('Luscious returned no albums.');
     return DetectResult(s, first.items, null);
   }
+  if (normHost(uri.host) == 'multporn.net') {
+    final s = SourceConfig(id: id, name: 'MultPorn', url: 'https://multporn.net/', engine: 'multporn');
+    final first = await createEngine(s).listPage(null, 1);
+    if (first.items.isEmpty) throw SiteException('MultPorn returned no comics.');
+    return DetectResult(s, first.items, null);
+  }
+  if (normHost(uri.host).endsWith('8muses.com')) {
+    final s = SourceConfig(id: id, name: '8muses', url: 'https://comics.8muses.com/', engine: 'eightmuses');
+    final first = await createEngine(s).listPage(null, 1);
+    if (first.items.isEmpty) throw SiteException('8muses returned no comics.');
+    return DetectResult(s, first.items, null);
+  }
+  if (normHost(uri.host) == 'allporncomic.com') {
+    final s = SourceConfig(id: id, name: 'AllPornComic', url: 'https://allporncomic.com/', engine: 'madara');
+    final first = await createEngine(s).listPage(null, 1);
+    if (first.items.isEmpty) throw SiteException('AllPornComic returned no comics.');
+    return DetectResult(s, first.items, null);
+  }
   if (normHost(uri.host) == 'exhentai.org') {
     throw SiteException('ExHentai needs a logged-in account, which this app does not support. Add e-hentai.org instead.');
   }
@@ -184,10 +202,14 @@ bool upgradeEngine(SourceConfig s) {
   if (host == 'hentai2read.com') engine = 'hentai2read';
   if (host == 'e-hentai.org') engine = 'ehentai';
   if (host.endsWith('luscious.net')) engine = 'luscious';
+  if (host == 'multporn.net') engine = 'multporn';
+  if (host.endsWith('8muses.com')) engine = 'eightmuses';
+  if (host == 'allporncomic.com') engine = 'madara';
   if (engine == null || s.engine == engine) return false;
   s.engine = engine;
   if (engine == 'luscious') s.url = 'https://members.luscious.net/';
   if (engine == 'hentai2read') s.url = 'https://hentai2read.com/';
+  if (engine == 'eightmuses') s.url = 'https://comics.8muses.com/';
   // Start its index over with the new engine.
   for (final k in ['listDone', 'nextUrl', 'page', 'lastUpdate']) {
     s.profile.remove(k);

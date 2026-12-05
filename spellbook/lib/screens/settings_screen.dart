@@ -5,6 +5,7 @@ import '../indexer.dart';
 import '../store.dart';
 import '../widgets.dart';
 import 'sources_screen.dart';
+import '../version.dart';
 
 /// Settings, laid out like Violet's: Theme, Search, Viewer, Bookmark,
 /// Database / Indexing, System, Info.
@@ -254,6 +255,30 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 'Also search the sites themselves and add what they find to the database',
                 store.webSearch, store.setWebSearch),
 
+            _header('Websites'),
+            if (store.sources.isEmpty)
+              const ListTile(
+                leading: Icon(Icons.public_off),
+                title: Text('No sites yet'),
+                subtitle: Text('Add sites in the Sources tab.'),
+              ),
+            for (final s in store.sources)
+              SwitchListTile(
+                secondary: CircleAvatar(
+                  radius: 14,
+                  child: Text(s.name.isEmpty ? '?' : s.name[0].toUpperCase(),
+                      style: const TextStyle(fontSize: 13)),
+                ),
+                title: Text(s.name),
+                subtitle: Text(s.enabled ? '${s.host} · searched and indexed' : '${s.host} · off'),
+                value: s.enabled,
+                onChanged: (v) {
+                  s.enabled = v;
+                  store.saveSources();
+                  if (v) indexer.run(s);
+                },
+              ),
+
             _header('Viewer'),
             ListTile(
               leading: const Icon(Icons.chrome_reader_mode_outlined),
@@ -326,7 +351,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             _header('Info'),
             const ListTile(
               leading: Icon(Icons.auto_stories_outlined),
-              title: Text('Spellbook 2.2'),
+              title: Text('Spellbook $appVersion'),
               subtitle: Text('Inspired by Violet. Indexing runs while the app is open and continues next time.'),
             ),
             const SizedBox(height: 24),

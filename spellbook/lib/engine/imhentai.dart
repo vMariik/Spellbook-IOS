@@ -6,6 +6,7 @@ import '../models.dart';
 import '../net.dart';
 import 'engine.dart';
 import 'heuristics.dart';
+import '../tags.dart';
 
 /// HentaiFox and its sister sites (IMHentai, HentaiRox, HentaiEra,
 /// HentaiEnvy, HentaiZap). A gallery page shows only the first thumbnails,
@@ -60,8 +61,9 @@ class ImhentaiEngine extends GenericEngine {
   Future<Detail> detail(Article a) async {
     final f = await fetch(a.url, referer: base);
     final images = imhentaiImages(f.body, f.url);
+    final title = collapse(f.doc.querySelector('h1')?.text ?? a.title);
     return Detail(
-      tags: imhentaiTags(f.doc, f.url),
+      tags: keepReadingLanguage(violetTags(imhentaiTags(f.doc, f.url)), title),
       chapters: [Chapter(id: f.url, title: 'Read')],
       pageCount: images.isEmpty ? null : images.length,
     );

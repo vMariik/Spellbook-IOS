@@ -11,6 +11,10 @@ import 'package:folio_reader/engine/luscious.dart';
 import 'dart:ui';
 
 import 'package:folio_reader/models.dart';
+import 'package:folio_reader/engine/multporn.dart';
+import 'package:folio_reader/engine/eightmuses.dart';
+import 'package:folio_reader/engine/engine.dart' show madaraTags;
+import 'package:html/parser.dart' as hp;
 import 'package:folio_reader/ocr_cleanup.dart';
 import 'package:folio_reader/query.dart';
 import 'package:html/parser.dart' as html_parser;
@@ -489,6 +493,52 @@ void main() {
       ]);
       expect(merged.length, 2);
       expect(cleanOcrText(merged.first.lines), 'これはです');
+    });
+  });
+
+  group('one reading language', () {
+    List<String> langs(List<Tag> t, String title) =>
+        [for (final x in keepReadingLanguage(t, title)) if (x.ns == 'language') x.name];
+    test('HentaiFox-style language lists', () {
+      expect(langs(const [Tag('language', 'english'), Tag('language', 'spanish'), Tag('tag', 'translated')], 'Parte 3'), ['spanish']);
+      expect(langs(const [Tag('language', 'chinese'), Tag('language', 'english'), Tag('language', 'japanese')], 'x'), ['chinese']);
+      expect(langs(const [Tag('language', 'english'), Tag('language', 'japanese')], 'Baby Bulla'), ['english']);
+      expect(langs(const [Tag('language', 'english'), Tag('language', 'japanese')], 'リン エレン'), ['japanese']);
+      expect(langs(const [Tag('language', 'english')], 'x'), ['english']);
+    });
+  });
+
+  group('new sites', () {
+    test('multporn xml + original images', () {
+      const page = r'''{"jbx":"\/juicebox\/xml\/field\/node\/40928\/field_com_pages\/full?checksum=abc"}''';
+      expect(multpornXmlUrl(page),
+          'https://multporn.net/juicebox/xml/field/node/40928/field_com_pages/full?checksum=abc');
+      const xml = '<image smallImageURL="s" largeImageURL="https://x/large/1.png" linkURL="https://x/full/1.png">'
+          '<image largeImageURL="https://x/large/2.png">';
+      expect(multpornImages(xml), ['https://x/full/1.png', 'https://x/large/2.png']);
+      expect(drupalSlug('Teen Titans'), 'teen_titans');
+    });
+    test('multporn fields', () {
+      final doc = hp.parse('<div class="field"><h3 class="field-label">Author: </h3><ul class="links"><li><a>Beetle</a></li></ul></div>'
+          '<div class="field"><h3 class="field-label">Section: </h3><ul class="links"><li><a>Others</a></li></ul></div>'
+          '<div class="field"><h3 class="field-label">Tags: </h3><ul class="links"><li><a>NTR</a></li></ul></div>');
+      expect(multpornTags(doc).map((t) => t.token), ['artist:beetle', 'tag:ntr']);
+    });
+    test('8muses data and titles', () {
+      String scramble(String s) => '!${String.fromCharCodes(s.codeUnits.map((c) => c >= 33 && c <= 126 ? 33 + (c - 33 + 47) % 94 : c))}';
+      final html = '<script id="ractive-public" type="text/plain">${scramble('{"album":{"permalink":"A/B/Issue-3","displayName":"Issue 3"},"parents":[{"displayName":"JAB Comics"},{"displayName":"Ay Papi"}],"pictures":[{"publicUri":"xyz"}],"tags":[{"displayName":"milf"}]}').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')}</script>';
+      final d = eightMusesData(html);
+      expect(d['album']['displayName'], 'Issue 3');
+      final a = eightMusesArticle(d, 'em');
+      expect(a.title, 'B - Issue 3');
+      expect(a.tags.map((t) => t.token), ['artist:jab_comics', 'series:ay_papi', 'tag:milf']);
+      expect(a.cover, 'https://comics.8muses.com/image/th/xyz.jpg');
+      expect(eightMusesTitle('MilfToon-Comics/Lemonade/Lemonade-1', 'Lemonade 1'), 'Lemonade 1');
+    });
+    test('madara headings (AllPornComic)', () {
+      Element(String h, String v) => '<div class="post-content_item"><div class="summary-heading"><h5>$h</h5></div><div class="summary-content"><div class="author-content"><a>$v</a></div></div></div>';
+      final doc = hp.parse(Element('Characters', 'Raven') + Element('Parody', 'Teen Titans') + Element('Artist', 'Bob'));
+      expect(madaraTags(doc).map((t) => t.token).toSet(), {'character:raven', 'series:teen_titans', 'artist:bob'});
     });
   });
 }

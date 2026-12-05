@@ -12,6 +12,8 @@ import 'hentai2read.dart';
 import 'imhentai.dart';
 import 'luscious.dart';
 import 'mangadex.dart';
+import 'multporn.dart';
+import 'eightmuses.dart';
 
 /// Everything the app needs from one site.
 abstract class SiteEngine {
@@ -78,6 +80,8 @@ SiteEngine createEngine(SourceConfig s) => switch (s.engine) {
       'luscious' => LusciousEngine(s),
       'hentai2read' => Hentai2ReadEngine(s),
       'imhentai' => ImhentaiEngine(s),
+      'multporn' => MultPornEngine(s),
+      'eightmuses' => EightMusesEngine(s),
       _ => GenericEngine(s),
     };
 
@@ -234,19 +238,7 @@ class MadaraEngine extends GenericEngine {
   Future<Detail> detail(Article a) async {
     final f = await fetch(a.url, referer: base);
     final doc = f.doc;
-    final tags = <Tag>{
-      ..._names(doc.documentElement!, '.genres-content a', 'tag'),
-      ..._names(doc.documentElement!, '.tags-content a', 'tag'),
-      ..._names(doc.documentElement!, '.author-content a', 'artist'),
-      ..._names(doc.documentElement!, '.artist-content a', 'artist'),
-    };
-    for (final item in doc.querySelectorAll('.post-content_item')) {
-      final heading = collapse(item.querySelector('.summary-heading')?.text ?? '').toLowerCase();
-      final value = collapse(item.querySelector('.summary-content')?.text ?? '').toLowerCase();
-      if (heading.startsWith('type') && value.isNotEmpty && value.length < 30) {
-        tags.add(Tag('type', value));
-      }
-    }
+    final tags = madaraTags(doc);
 
     var chapters = _chapters(doc, f.url);
     if (chapters.isEmpty) {
@@ -414,4 +406,57 @@ class ThemesiaEngine extends GenericEngine {
     if (imgs.isEmpty) return super.pages(c);
     return [for (final u in imgs) PageRef(u)];
   }
+}
+
+/// A Madara comic page's tags, read by each row's heading ("Characters",
+/// "Parody", "Group", "Artist", "Genres", "Type"…), so sites such as
+/// AllPornComic that reuse the author row for characters are tagged right.
+Set<Tag> madaraTags(Document doc) {
+  const kinds = {
+    'character': 'character',
+    'parod': 'series',
+    'series': 'series',
+    'group': 'group',
+    'circle': 'group',
+    'artist': 'artist',
+    'author': 'artist',
+    'genre': 'tag',
+    'tag': 'tag',
+    'language': 'language',
+  };
+  final tags = <Tag>{};
+  for (final item in doc.querySelectorAll('.post-content_item')) {
+    final heading = collapse(item.querySelector('.summary-heading')?.text ?? '').toLowerCase();
+    final content = item.querySelector('.summary-content');
+    if (content == null) continue;
+    final value = collapse(content.text).toLowerCase();
+    if (heading.startsWith('type') && value.isNotEmpty && value.length < 30) {
+      tags.add(Tag('type', value));
+      continue;
+    }
+    String? ns;
+    for (final k in kinds.entries) {
+      if (heading.startsWith(k.key)) {
+        ns = k.value;
+        break;
+      }
+    }
+    if (ns == null) continue;
+    for (final a in content.querySelectorAll('a')) {
+      final name = tagText(a);
+      if (name.isNotEmpty) tags.add(Tag(ns, name));
+    }
+  }
+  final root = doc.documentElement!;
+  List<Tag> names(String css, String ns) => [
+        for (final a in root.querySelectorAll(css))
+          if (tagText(a).isNotEmpty) Tag(ns, tagText(a)),
+      ];
+  tags.addAll(names('.genres-content a', 'tag'));
+  tags.addAll(names('.tags-content a', 'tag'));
+  if (!tags.any((t) => t.ns == 'artist' || t.ns == 'character' || t.ns == 'group')) {
+    tags.addAll(names('.author-content a', 'artist'));
+  }
+  tags.addAll(names('.artist-content a', 'artist'));
+  return tags;
 }

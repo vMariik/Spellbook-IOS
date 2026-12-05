@@ -196,7 +196,7 @@ class Indexer extends ChangeNotifier {
             await Future.wait(chunk.map((a) async {
               try {
                 final d = await engine.detail(a);
-                await db.saveDetail(a.key, d.tags);
+                await db.saveDetail(a.key, keepReadingLanguage(violetTags(d.tags), a.title));
                 failuresInARow = 0;
               } catch (_) {
                 await db.markDetailFailed(a.key);
@@ -240,6 +240,6 @@ class Indexer extends ChangeNotifier {
 Future<void> saveOpenedDetail(Article a, Detail d) async {
   if (d.tags.isEmpty) return;
   try {
-    await db.saveDetail(a.key, d.tags);
+    await db.saveDetail(a.key, keepReadingLanguage(violetTags(d.tags), a.title));
   } catch (_) {}
 }

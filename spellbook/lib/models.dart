@@ -63,6 +63,8 @@ class SourceConfig {
         'luscious' => 'Luscious',
         'hentai2read' => 'Hentai2Read',
         'imhentai' => 'HentaiFox-family site',
+        'multporn' => 'MultPorn',
+        'eightmuses' => '8muses',
         _ => 'Auto-detected',
       };
 

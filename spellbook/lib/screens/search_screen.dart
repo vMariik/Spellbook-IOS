@@ -113,6 +113,60 @@ class _SearchScreenState extends State<SearchScreen> {
 
   bool get _webOn => store.webSearch && _query.trim().isNotEmpty;
 
+  /// Sites picked with the filter button (null = every enabled site).
+  Set<String>? _siteFilter;
+
+  Map<String, String> get _sources {
+    final all = store.enabledSourceNames;
+    final f = _siteFilter;
+    if (f == null) return all;
+    return {for (final e in all.entries) if (f.contains(e.key)) e.key: e.value};
+  }
+
+  Future<void> _pickSites() async {
+    final enabled = store.enabledSources;
+    final picked = {...(_siteFilter ?? enabled.map((s) => s.id).toSet())};
+    final result = await showModalBottomSheet<Set<String>>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheet) => SafeArea(
+          child: ListView(
+            shrinkWrap: true,
+            children: [
+              const ListTile(title: Text('Search these sites')),
+              for (final src in enabled)
+                CheckboxListTile(
+                  title: Text(src.name),
+                  subtitle: Text(src.host),
+                  value: picked.contains(src.id),
+                  onChanged: (v) => setSheet(() => v == true ? picked.add(src.id) : picked.remove(src.id)),
+                ),
+              Padding(
+                padding: const EdgeInsets.all(12),
+                child: Row(
+                  children: [
+                    TextButton(
+                      onPressed: () => setSheet(() => picked
+                        ..clear()
+                        ..addAll(enabled.map((s) => s.id))),
+                      child: const Text('All'),
+                    ),
+                    const Spacer(),
+                    FilledButton(onPressed: () => Navigator.pop(ctx, picked), child: const Text('Apply')),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (result == null) return;
+    setState(() => _siteFilter = result.length == enabled.length ? null : result);
+    _run();
+  }
+
   bool get _webHasMore => _webNext.values.any((v) => v != null);
 
   Future<void> _run() async {
@@ -139,7 +193,7 @@ class _SearchScreenState extends State<SearchScreen> {
   Future<void> _count(int gen) async {
     try {
       final total = await db.searchCount(store.effectiveQuery(_query),
-          sources: store.enabledSourceNames, excluded: store.excludedTagList);
+          sources: _sources, excluded: store.excludedTagList);
       if (gen == _generation && mounted) setState(() => _total = total);
     } catch (_) {}
   }
@@ -149,7 +203,7 @@ class _SearchScreenState extends State<SearchScreen> {
     await _count(gen);
     final page = await db.search(
       store.effectiveQuery(_query),
-      sources: store.enabledSourceNames,
+      sources: _sources,
       excluded: store.excludedTagList,
       sort: store.sort,
       limit: count < _pageSize ? _pageSize : count,
@@ -165,7 +219,7 @@ class _SearchScreenState extends State<SearchScreen> {
   }
 
   List<SourceConfig> _webTargets(bool first) {
-    final allowed = buildWhere(parseQuery(store.effectiveQuery(_query)), sources: store.enabledSourceNames).args;
+    final allowed = buildWhere(parseQuery(store.effectiveQuery(_query)), sources: _sources).args;
     return [
       for (final s in store.enabledSources)
         if (allowed.contains(s.id) && createEngine(s).canWebSearch &&
@@ -215,7 +269,7 @@ class _SearchScreenState extends State<SearchScreen> {
     try {
       final page = await db.search(
         store.effectiveQuery(_query),
-        sources: store.enabledSourceNames,
+        sources: _sources,
         excluded: store.excludedTagList,
         sort: store.sort,
         limit: _pageSize,
@@ -333,6 +387,15 @@ class _SearchScreenState extends State<SearchScreen> {
                           ),
                         ),
                       ),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Filter websites',
+                    onPressed: store.enabledSources.length < 2 ? null : _pickSites,
+                    icon: Badge(
+                      isLabelVisible: _siteFilter != null,
+                      label: Text('${_siteFilter?.length ?? 0}'),
+                      child: const Icon(Icons.filter_list),
                     ),
                   ),
                   IconButton(
