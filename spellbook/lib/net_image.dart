@@ -106,7 +106,7 @@ class ImageFetcher {
       h ^= c;
       h = (h * 0x100000001b3) & 0xFFFFFFFFFFFFFFFF;
     }
-    return h.toUnsigned(64).toRadixString(16);
+    return (h >>> 32).toRadixString(16).padLeft(8, '0') + (h & 0xFFFFFFFF).toRadixString(16).padLeft(8, '0');
   }
 
   Future<void> forget(String url) async {
@@ -146,7 +146,11 @@ class ImageFetcher {
   }
 
   Future<Uint8List> get(String url, Map<String, String> headers, void Function(int got, int? total) progress) {
-    return _inFlight[url] ??= _get(url, headers, progress).whenComplete(() => _inFlight.remove(url));
+    // (A block body: returning the removed Future from whenComplete would
+    // make the download wait for itself.)
+    return _inFlight[url] ??= _get(url, headers, progress).whenComplete(() {
+      _inFlight.remove(url);
+    });
   }
 
   Future<Uint8List> _get(String url, Map<String, String> headers, void Function(int, int?) progress) async {
