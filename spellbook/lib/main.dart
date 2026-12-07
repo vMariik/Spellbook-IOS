@@ -52,6 +52,12 @@ Future<void> main() async {
     db.upgrade.value = null;
   }
   await indexer.rebalanceIfNeeded();
+  if (store.orderVersion < 2) {
+    try {
+      await db.tagTextless();
+      store.setOrderVersion(2);
+    } catch (_) {}
+  }
   indexer.resumeAll();
 }
 

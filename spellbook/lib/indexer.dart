@@ -106,7 +106,7 @@ class Indexer extends ChangeNotifier {
       }
       store.saveSources(notify: false);
       _order = await db.maxOrder();
-      store.setOrderVersion(1);
+      if (store.orderVersion < 1) store.setOrderVersion(1);
     } catch (_) {
       db.upgrade.value = null;
     } finally {

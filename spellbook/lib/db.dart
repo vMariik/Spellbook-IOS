@@ -203,6 +203,23 @@ class AppDb {
     upgrade.value = null;
   }
 
+  /// Hitomi's textless editions came without a language, so a search for
+  /// English included them. Tags them "textless" (once).
+  Future<void> tagTextless() async {
+    final rows = await _d.rawQuery(
+        "SELECT id, title FROM articles WHERE lang = '' AND url LIKE 'https://hitomi.la/%'");
+    if (rows.isEmpty) return;
+    await _d.transaction((txn) async {
+      final tid = await _tid(txn, const Tag('language', 'textless'));
+      for (final r in rows) {
+        await txn.rawInsert('INSERT OR IGNORE INTO article_tags(aid, tid) VALUES(?, ?)', [r['id'], tid]);
+      }
+      await txn.execute(
+          "UPDATE articles SET lang = 'textless' WHERE lang = '' AND url LIKE 'https://hitomi.la/%'");
+    });
+    await recountTouched();
+  }
+
   Future<void> _fillLanguages() => _d.execute(
       "UPDATE articles SET lang = COALESCE((SELECT tn.name FROM article_tags at JOIN tag_names tn ON tn.id = at.tid "
       "WHERE at.aid = articles.id AND tn.ns = 'language' AND tn.name NOT IN ('translated', 'rewrite') LIMIT 1), '')");

@@ -160,7 +160,9 @@ Article hitomiArticle(Map g, String sourceId) {
                 : 'tag',
         t['tag'].toString(),
       ),
-    if (g['language'] != null && '${g['language']}'.isNotEmpty) Tag('language', g['language'].toString()),
+    // Hitomi lists no language for "textless" editions (speech bubbles
+    // left empty); they're tagged so they don't count as any language.
+    Tag('language', g['language'] != null && '${g['language']}'.isNotEmpty ? g['language'].toString() : 'textless'),
   ];
   return Article(
     sourceId: sourceId,
