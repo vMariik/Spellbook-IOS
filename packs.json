@@ -1,0 +1,151 @@
+{
+ "version": 1,
+ "packs": [
+  {
+   "id": "nhentai-english",
+   "host": "nhentai.net",
+   "label": "English",
+   "parts": [
+    "nhentai-english.db.gz.000",
+    "nhentai-english.db.gz.001"
+   ],
+   "bytes": 77480650,
+   "comics": 151332,
+   "created": "2026-12-07T00:15:51.094627+00:00",
+   "recommended": true
+  },
+  {
+   "id": "nhentai-japanese",
+   "host": "nhentai.net",
+   "label": "Japanese",
+   "parts": [
+    "nhentai-japanese.db.gz.000",
+    "nhentai-japanese.db.gz.001",
+    "nhentai-japanese.db.gz.002",
+    "nhentai-japanese.db.gz.003"
+   ],
+   "bytes": 143994028,
+   "comics": 348051,
+   "created": "2026-12-07T00:15:51.094627+00:00",
+   "recommended": false
+  },
+  {
+   "id": "nhentai-chinese",
+   "host": "nhentai.net",
+   "label": "Chinese",
+   "parts": [
+    "nhentai-chinese.db.gz.000",
+    "nhentai-chinese.db.gz.001"
+   ],
+   "bytes": 72881598,
+   "comics": 166965,
+   "created": "2026-12-07T00:15:51.094627+00:00",
+   "recommended": false
+  },
+  {
+   "id": "nhentai-other",
+   "host": "nhentai.net",
+   "label": "Other languages",
+   "parts": [
+    "nhentai-other.db.gz.000"
+   ],
+   "bytes": 28831,
+   "comics": 64,
+   "created": "2026-12-07T00:15:51.094627+00:00",
+   "recommended": false
+  },
+  {
+   "id": "8muses",
+   "host": "8muses.com",
+   "label": "",
+   "parts": [
+    "8muses.db.gz.000"
+   ],
+   "bytes": 9904765,
+   "comics": 40389,
+   "created": "2026-12-07T00:16:50.116938+00:00",
+   "recommended": true
+  },
+  {
+   "id": "multporn",
+   "host": "multporn.net",
+   "label": "",
+   "parts": [
+    "multporn.db.gz.000"
+   ],
+   "bytes": 9496569,
+   "comics": 21639,
+   "created": "2026-12-07T00:16:51.171040+00:00",
+   "recommended": true
+  },
+  {
+   "id": "hitomi-english",
+   "host": "hitomi.la",
+   "label": "English",
+   "parts": [
+    "hitomi-english.db.gz.000",
+    "hitomi-english.db.gz.001",
+    "hitomi-english.db.gz.002"
+   ],
+   "bytes": 96680373,
+   "comics": 173563,
+   "created": "2026-12-07T11:58:11.639550+00:00",
+   "recommended": true
+  },
+  {
+   "id": "hitomi-japanese",
+   "host": "hitomi.la",
+   "label": "Japanese",
+   "parts": [
+    "hitomi-japanese.db.gz.000",
+    "hitomi-japanese.db.gz.001",
+    "hitomi-japanese.db.gz.002",
+    "hitomi-japanese.db.gz.003",
+    "hitomi-japanese.db.gz.004"
+   ],
+   "bytes": 190909508,
+   "comics": 389058,
+   "created": "2026-12-07T11:58:11.639550+00:00",
+   "recommended": false
+  },
+  {
+   "id": "hitomi-chinese",
+   "host": "hitomi.la",
+   "label": "Chinese",
+   "parts": [
+    "hitomi-chinese.db.gz.000",
+    "hitomi-chinese.db.gz.001",
+    "hitomi-chinese.db.gz.002"
+   ],
+   "bytes": 96813208,
+   "comics": 211323,
+   "created": "2026-12-07T11:58:11.639550+00:00",
+   "recommended": false
+  },
+  {
+   "id": "hitomi-korean",
+   "host": "hitomi.la",
+   "label": "Korean",
+   "parts": [
+    "hitomi-korean.db.gz.000"
+   ],
+   "bytes": 46375934,
+   "comics": 101670,
+   "created": "2026-12-07T11:58:11.639550+00:00",
+   "recommended": false
+  },
+  {
+   "id": "hitomi-other",
+   "host": "hitomi.la",
+   "label": "Other languages",
+   "parts": [
+    "hitomi-other.db.gz.000",
+    "hitomi-other.db.gz.001"
+   ],
+   "bytes": 76657012,
+   "comics": 158734,
+   "created": "2026-12-07T11:58:11.639550+00:00",
+   "recommended": false
+  }
+ ]
+}
