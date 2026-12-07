@@ -364,10 +364,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
     // The bubble sits above the finger so the finger doesn't hide it, and
     // shows what's under its own centre.
     final lift = h * 0.5 + 44;
-    final center = Offset(
-      _magPos.dx.clamp(w / 2, media.size.width - w / 2),
-      math.max(h / 2 + media.padding.top, _magPos.dy - lift),
-    );
+    // It follows the finger anywhere, past the screen's edges too. (An
+    // earlier version held it inside the screen, which crashed the reader
+    // once a wide oval was wider than the screen.)
+    final center = Offset(_magPos.dx, _magPos.dy - lift);
     return Scaffold(
       backgroundColor: Colors.black,
       body: Stack(
