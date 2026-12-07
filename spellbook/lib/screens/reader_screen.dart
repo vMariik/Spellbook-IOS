@@ -367,7 +367,10 @@ class _ReaderScreenState extends State<ReaderScreen> {
     // It follows the finger anywhere, past the screen's edges too. (An
     // earlier version held it inside the screen, which crashed the reader
     // once a wide oval was wider than the screen.)
-    final center = Offset(_magPos.dx, _magPos.dy - lift);
+    // Sideways it can slide off the screen with your finger: the half still
+    // on screen magnifies real page there. Above the screen there's no page
+    // to show (it would smear the edge), so it stops lifting at the top.
+    final center = Offset(_magPos.dx, math.max(h / 2, _magPos.dy - lift));
     return Scaffold(
       backgroundColor: Colors.black,
       body: Stack(
@@ -392,23 +395,37 @@ class _ReaderScreenState extends State<ReaderScreen> {
               child: _pageLabel(_current + 1, pages.length),
             ),
           if (_magnifying)
-            Positioned(
-              left: center.dx - w / 2,
-              top: center.dy - h / 2,
+            Positioned.fill(
               child: IgnorePointer(
                 child: Stack(
                   children: [
-                    // No shadow under the lens: the lens shows what's behind
-                    // it, so a shadow there would darken the magnified page.
-                    RawMagnifier(
-                      size: Size(w, h),
-                      magnificationScale: store.magnifierZoom,
-                      decoration: const MagnifierDecoration(
-                        shape: OvalBorder(side: BorderSide(color: Color(0xCCFFFFFF), width: 1.5)),
+                    // A screen-sized lens, aimed so that the bubble's spot is
+                    // magnified in place, then cut down to the bubble. (A
+                    // bubble-sized lens stops drawing once it's partly off
+                    // the screen; this one never is.) No shadow under it: the
+                    // lens shows what's behind it, so a shadow would darken it.
+                    ClipPath(
+                      clipper: _OvalClip(Rect.fromCenter(center: center, width: w, height: h)),
+                      child: RawMagnifier(
+                        size: media.size,
+                        magnificationScale: store.magnifierZoom,
+                        focalPointOffset: (center - media.size.center(Offset.zero)) * (1 - 1 / store.magnifierZoom),
+                        decoration: const MagnifierDecoration(),
                       ),
                     ),
-                    // Glass rim and highlight, drawn on top.
-                    SizedBox(width: w, height: h, child: const GlassSheen()),
+                    // Rim and glass highlight, drawn on top.
+                    Positioned(
+                      left: center.dx - w / 2,
+                      top: center.dy - h / 2,
+                      width: w,
+                      height: h,
+                      child: const DecoratedBox(
+                        decoration: ShapeDecoration(
+                          shape: OvalBorder(side: BorderSide(color: Color(0xCCFFFFFF), width: 1.5)),
+                        ),
+                        child: GlassSheen(),
+                      ),
+                    ),
                   ],
                 ),
               ),
@@ -1207,4 +1224,15 @@ class _ReaderMenuState extends State<_ReaderMenu> {
       ),
     );
   }
+}
+
+class _OvalClip extends CustomClipper<Path> {
+  _OvalClip(this.oval);
+  final Rect oval;
+
+  @override
+  Path getClip(Size size) => Path()..addOval(oval);
+
+  @override
+  bool shouldReclip(_OvalClip old) => old.oval != oval;
 }
