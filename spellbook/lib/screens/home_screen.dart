@@ -166,12 +166,17 @@ class HomeBody extends StatelessWidget {
     return Scaffold(
       body: RefreshIndicator(
         onRefresh: onRefresh,
-        edgeOffset: 120,
+        edgeOffset: 60,
         child: CustomScrollView(
           physics: const AlwaysScrollableScrollPhysics(),
           slivers: [
-            SliverAppBar.large(
-              title: const Text('Spellbook', style: TextStyle(fontWeight: FontWeight.w700)),
+            SliverAppBar(
+              pinned: true,
+              centerTitle: false,
+              title: const Text(
+                'Spellbook',
+                style: TextStyle(fontFamily: 'CinzelDecorative', fontWeight: FontWeight.w700, fontSize: 26, letterSpacing: 0.5),
+              ),
               actions: [
                 IconButton(
                   tooltip: 'Refresh',

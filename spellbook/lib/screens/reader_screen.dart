@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -13,8 +15,9 @@ import '../translate.dart';
 import '../widgets.dart';
 import 'site_browser.dart';
 
-/// Full-screen viewer. No page bar: tap the middle of the screen to show a
-/// small top bar, tap the sides (book view) to turn pages.
+/// Full-screen viewer. A thin handle at the bottom opens the reading menu;
+/// tap the sides (book view) to turn pages; double-tap and hold for a
+/// magnifier bubble.
 class ReaderScreen extends StatefulWidget {
   const ReaderScreen({
     super.key,
@@ -44,7 +47,19 @@ class _ReaderScreenState extends State<ReaderScreen> {
   String? _error;
   String? _verifyOrigin;
   int _current = 0;
-  bool _showBar = false;
+
+  // Page number: shown while pages change, then fades.
+  bool _numVisible = false;
+  Timer? _numTimer;
+
+  // Magnifier: double-tap and hold.
+  bool _magnifying = false;
+  Offset _magPos = Offset.zero;
+  DateTime? _lastUp;
+  Offset? _lastUpPos;
+  Offset? _downPos;
+  Timer? _holdTimer;
+  Timer? _tapTimer;
 
   PageController _pageCtl = PageController();
   final List<PageController> _oldCtls = [];
@@ -76,6 +91,9 @@ class _ReaderScreenState extends State<ReaderScreen> {
       c.dispose();
     }
     _scrollCtl.dispose();
+    _numTimer?.cancel();
+    _holdTimer?.cancel();
+    _tapTimer?.cancel();
     super.dispose();
   }
 
@@ -116,6 +134,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
         _pages = pages;
         _current = start;
       });
+      _flashNumber();
       if (_scrollView && start > 0) {
         WidgetsBinding.instance.addPostFrameCallback((_) => _jumpScrollTo(start));
       }
@@ -159,11 +178,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
   void _onPageChanged(int i) {
     final pages = _pages;
     if (pages == null || i >= pages.length) return;
-    if (store.showPageNumber || store.showSlider) {
-      setState(() => _current = i);
-    } else {
-      _current = i;
-    }
+    setState(() => _current = i);
+    _flashNumber();
     store.recordProgress(widget.article, _chapter, i, notify: false);
     _precache(i);
   }
@@ -175,12 +191,9 @@ class _ReaderScreenState extends State<ReaderScreen> {
     if (max <= 0) return;
     final i = ((_scrollCtl.offset / max) * (pages.length - 1)).round();
     final page = math.max(0, math.min(i, pages.length - 1));
+    _flashNumber();
     if (page != _current) {
-      if (store.showPageNumber) {
-        setState(() => _current = page);
-      } else {
-        _current = page;
-      }
+      setState(() => _current = page);
       store.recordProgress(widget.article, _chapter, page, notify: false);
       _precache(page);
     }
@@ -217,11 +230,83 @@ class _ReaderScreenState extends State<ReaderScreen> {
     final x = details.globalPosition.dx;
     if (store.tapZones && !_scrollView && _pages != null && (x < w * 0.3 || x > w * 0.7)) {
       final left = x < w * 0.3;
-      _turn(left == store.rtl); // left goes back, unless reading right to left
+      // Wait a moment: a second tap starts the magnifier instead.
+      _tapTimer?.cancel();
+      _tapTimer = Timer(const Duration(milliseconds: 260), () {
+        if (mounted && !_magnifying) _turn(left == store.rtl); // left goes back, unless right to left
+      });
+    }
+  }
+
+  // --- Magnifier -------------------------------------------------------
+
+  void _onPointerDown(PointerDownEvent e) {
+    _downPos = e.position;
+    final lastUp = _lastUp;
+    final lastPos = _lastUpPos;
+    if (lastUp != null &&
+        lastPos != null &&
+        DateTime.now().difference(lastUp) < const Duration(milliseconds: 300) &&
+        (e.position - lastPos).distance < 48) {
+      _tapTimer?.cancel();
+      _holdTimer?.cancel();
+      _holdTimer = Timer(const Duration(milliseconds: 160), () {
+        if (!mounted || _downPos == null) return;
+        HapticFeedback.selectionClick();
+        setState(() {
+          _magnifying = true;
+          _magPos = _downPos!;
+        });
+      });
+    }
+  }
+
+  void _onPointerMove(PointerMoveEvent e) {
+    if (_magnifying) {
+      setState(() => _magPos = e.position);
+    } else if (_downPos != null && (e.position - _downPos!).distance > 18) {
+      _holdTimer?.cancel();
+    }
+  }
+
+  void _onPointerUp(PointerEvent e) {
+    _holdTimer?.cancel();
+    _downPos = null;
+    if (_magnifying) {
+      setState(() => _magnifying = false);
+      _lastUp = null;
       return;
     }
-    setState(() => _showBar = !_showBar);
+    _lastUp = DateTime.now();
+    _lastUpPos = e.position;
   }
+
+  // --- Page number -----------------------------------------------------
+
+  void _flashNumber() {
+    if (!store.showPageNumber || !mounted) return;
+    if (!_numVisible) setState(() => _numVisible = true);
+    _numTimer?.cancel();
+    _numTimer = Timer(const Duration(milliseconds: 1400), () {
+      if (mounted) setState(() => _numVisible = false);
+    });
+  }
+
+  Widget _pageLabel(int page, int total) => IgnorePointer(
+        child: AnimatedOpacity(
+          opacity: _numVisible ? 1 : 0,
+          duration: Duration(milliseconds: _numVisible ? 120 : 600),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+            decoration: BoxDecoration(
+              color: const Color(0x8C000000),
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Text('$page / $total',
+                style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w500)),
+          ),
+        ),
+      );
 
   void _switchViewer(String v) {
     if (store.viewer == v) return;
@@ -234,23 +319,32 @@ class _ReaderScreenState extends State<ReaderScreen> {
     }
   }
 
-  void _onMenu(String v) {
-    if (v == 'scroll' || v == 'book') {
-      _switchViewer(v);
-    } else if (v == 'rtl') {
-      store.setRtl(!store.rtl);
-      setState(() {});
-    } else if (v == 'translate') {
-      store.setBool('translate', !store.translate);
-      setState(() {});
-      if (store.translate && isEnglish(widget.languages)) {
-        showSnack(context, 'This comic is already in English.');
-      }
-    } else if (v == 'prev') {
-      _goChapter(-1);
-    } else if (v == 'next') {
-      _goChapter(1);
+  void _toggleTranslate() {
+    store.setBool('translate', !store.translate);
+    setState(() {});
+    if (store.translate && isEnglish(widget.languages)) {
+      showSnack(context, 'This comic is already in English.');
     }
+  }
+
+  void _goToPage(int p) {
+    setState(() => _current = p);
+    if (_scrollView) {
+      _jumpScrollTo(p);
+    } else if (_pageCtl.hasClients) {
+      _pageCtl.jumpToPage(p);
+    }
+  }
+
+  Future<void> _openMenu() async {
+    HapticFeedback.lightImpact();
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      barrierColor: const Color(0x33000000),
+      isScrollControlled: true,
+      builder: (ctx) => _ReaderMenu(state: this),
+    );
   }
 
   void _retryPage(PageRef p) {
@@ -261,120 +355,60 @@ class _ReaderScreenState extends State<ReaderScreen> {
   @override
   Widget build(BuildContext context) {
     final pages = _pages;
+    final size = store.magnifierSize;
+    final media = MediaQuery.of(context);
+    // The bubble sits above the finger so the finger doesn't hide it.
+    final lift = size * 0.75;
+    final center = Offset(_magPos.dx, math.max(size / 2 + media.padding.top, _magPos.dy - lift));
     return Scaffold(
       backgroundColor: Colors.black,
       body: Stack(
         children: [
           Positioned.fill(
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTapUp: _onTapUp,
-              child: _body(pages),
+            child: Listener(
+              onPointerDown: _onPointerDown,
+              onPointerMove: _onPointerMove,
+              onPointerUp: _onPointerUp,
+              onPointerCancel: _onPointerUp,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTapUp: _onTapUp,
+                child: _body(pages),
+              ),
             ),
           ),
-          if (store.showPageNumber && pages != null)
+          if (store.showPageNumber && pages != null && _scrollView)
             Positioned(
-              right: 10,
-              bottom: 10,
+              left: 12,
+              bottom: media.padding.bottom + 12,
+              child: _pageLabel(_current + 1, pages.length),
+            ),
+          if (_magnifying)
+            Positioned(
+              left: center.dx - size / 2,
+              top: center.dy - size / 2,
               child: IgnorePointer(
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                  decoration: BoxDecoration(
-                    color: const Color(0x99000000),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Text('${_current + 1} / ${pages.length}',
-                      style: const TextStyle(color: Colors.white70, fontSize: 12)),
-                ),
-              ),
-            ),
-          if (_showBar && store.showSlider && !_scrollView && pages != null && pages.length > 1)
-            Positioned(
-              left: 0,
-              right: 0,
-              bottom: 0,
-              child: Container(
-                color: const Color(0xD9000000),
-                child: SafeArea(
-                  top: false,
-                  child: Directionality(
-                    textDirection: store.rtl ? TextDirection.rtl : TextDirection.ltr,
-                    child: Slider(
-                      value: _current.clamp(0, pages.length - 1).toDouble(),
-                      min: 0,
-                      max: (pages.length - 1).toDouble(),
-                      divisions: pages.length - 1,
-                      onChanged: (v) {
-                        final p = v.round();
-                        setState(() => _current = p);
-                        if (_pageCtl.hasClients) _pageCtl.jumpToPage(p);
-                      },
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          if (_showBar)
-            Positioned(
-              top: 0,
-              left: 0,
-              right: 0,
-              child: Container(
-                color: const Color(0xD9000000),
-                child: SafeArea(
-                  bottom: false,
-                  child: Row(
-                    children: [
-                      IconButton(
-                        color: Colors.white,
-                        icon: const Icon(Icons.arrow_back),
-                        onPressed: () => Navigator.of(context).pop(),
-                      ),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(_chapter.title,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(color: Colors.white, fontSize: 15)),
-                            Text(widget.article.title,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(color: Colors.white60, fontSize: 12)),
-                          ],
-                        ),
-                      ),
-                      PopupMenuButton<String>(
-                        icon: const Icon(Icons.more_vert, color: Colors.white),
-                        onSelected: _onMenu,
-                        itemBuilder: (_) => [
-                          CheckedPopupMenuItem(
-                              value: 'scroll', checked: _scrollView, child: const Text('Scroll view')),
-                          CheckedPopupMenuItem(
-                              value: 'book', checked: !_scrollView, child: const Text('Book view')),
-                          CheckedPopupMenuItem(
-                            value: 'rtl',
-                            checked: store.rtl,
-                            enabled: !_scrollView,
-                            child: const Text('Read right to left'),
-                          ),
-                          CheckedPopupMenuItem(
-                            value: 'translate',
-                            checked: store.translate,
-                            child: const Text('Translate to English'),
-                          ),
-                          const PopupMenuDivider(),
-                          const PopupMenuItem(value: 'prev', child: Text('Previous chapter')),
-                          const PopupMenuItem(value: 'next', child: Text('Next chapter')),
-                        ],
-                      ),
+                child: RawMagnifier(
+                  size: Size(size, size),
+                  magnificationScale: store.magnifierZoom,
+                  focalPointOffset: _magPos - center,
+                  decoration: const MagnifierDecoration(
+                    shape: CircleBorder(side: BorderSide(color: Color(0x73FFFFFF), width: 1.2)),
+                    shadows: [
+                      BoxShadow(color: Color(0x66000000), blurRadius: 18, offset: Offset(0, 8)),
+                      BoxShadow(color: Color(0x33FFFFFF), blurRadius: 2, spreadRadius: -1),
                     ],
                   ),
+                  child: const _GlassSheen(),
                 ),
               ),
             ),
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: 0,
+            child: Center(child: _Handle(onOpen: _openMenu)),
+          ),
         ],
       ),
     );
@@ -412,6 +446,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     if (_scrollView) {
       return ListView.builder(
         controller: _scrollCtl,
+        physics: _magnifying ? const NeverScrollableScrollPhysics() : null,
         padding: EdgeInsets.zero,
         // Keep a few pages around the screen built (and measured).
         cacheExtent: 3000,
@@ -426,6 +461,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     }
     return PageView.builder(
       controller: _pageCtl,
+      physics: _magnifying ? const NeverScrollableScrollPhysics() : null,
       reverse: store.rtl,
       itemCount: pages.length + 1,
       onPageChanged: _onPageChanged,
@@ -434,8 +470,17 @@ class _ReaderScreenState extends State<ReaderScreen> {
           : InteractiveViewer(
               minScale: 1,
               maxScale: 4,
+              panEnabled: !_magnifying,
+              scaleEnabled: !_magnifying,
               child: Center(
-                child: _page(pages[i], scroll: false),
+                child: store.showPageNumber
+                    ? Stack(
+                        children: [
+                          _page(pages[i], scroll: false),
+                          Positioned(left: 6, top: 6, child: _pageLabel(i + 1, pages.length)),
+                        ],
+                      )
+                    : _page(pages[i], scroll: false),
               ),
             ),
     );
@@ -824,5 +869,293 @@ class _FitText extends StatelessWidget {
               ),
       );
     });
+  }
+}
+
+/// The thin bar at the bottom (like the iPhone's home indicator). Tap it,
+/// or swipe up on it, to open the reading menu.
+class _Handle extends StatefulWidget {
+  const _Handle({required this.onOpen});
+  final VoidCallback onOpen;
+
+  @override
+  State<_Handle> createState() => _HandleState();
+}
+
+class _HandleState extends State<_Handle> {
+  bool _down = false;
+
+  void _open() {
+    setState(() => _down = false);
+    widget.onOpen();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bottom = MediaQuery.of(context).padding.bottom;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTapDown: (_) => setState(() => _down = true),
+      onTapCancel: () => setState(() => _down = false),
+      onTapUp: (_) => _open(),
+      onVerticalDragEnd: (d) {
+        if ((d.primaryVelocity ?? 0) < -100) _open();
+      },
+      child: SizedBox(
+        width: 200,
+        height: 30 + bottom * 0.6,
+        child: Align(
+          alignment: Alignment(0, bottom > 0 ? 0.2 : 0.3),
+          child: AnimatedScale(
+            scale: _down ? 1.18 : 1,
+            duration: const Duration(milliseconds: 120),
+            curve: Curves.easeOut,
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 120),
+              width: 128,
+              height: 5,
+              decoration: BoxDecoration(
+                color: _down ? Colors.white : const Color(0xB3FFFFFF),
+                borderRadius: BorderRadius.circular(3),
+                boxShadow: [
+                  // Visible on white pages too.
+                  const BoxShadow(color: Color(0x80000000), blurRadius: 3),
+                  if (_down) const BoxShadow(color: Color(0x66FFFFFF), blurRadius: 10, spreadRadius: 1),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// A light glass look over the magnifier: a soft highlight at the top and
+/// a faint rim.
+class _GlassSheen extends StatelessWidget {
+  const _GlassSheen();
+
+  @override
+  Widget build(BuildContext context) {
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        gradient: const RadialGradient(
+          center: Alignment(-0.35, -0.55),
+          radius: 0.9,
+          colors: [Color(0x33FFFFFF), Color(0x08FFFFFF), Color(0x00FFFFFF), Color(0x1AFFFFFF)],
+          stops: [0, 0.35, 0.8, 1],
+        ),
+        border: Border.all(color: const Color(0x26FFFFFF), width: 3),
+      ),
+    );
+  }
+}
+
+/// The reading menu that slides up from the bottom (frosted glass).
+class _ReaderMenu extends StatefulWidget {
+  const _ReaderMenu({required this.state});
+  final _ReaderScreenState state;
+
+  @override
+  State<_ReaderMenu> createState() => _ReaderMenuState();
+}
+
+class _ReaderMenuState extends State<_ReaderMenu> {
+  _ReaderScreenState get r => widget.state;
+
+  void _update(VoidCallback f) {
+    f();
+    setState(() {});
+    if (r.mounted) r.setState(() {});
+  }
+
+  Widget _label(String t) => Padding(
+        padding: const EdgeInsets.fromLTRB(4, 14, 4, 2),
+        child: Text(t.toUpperCase(),
+            style: const TextStyle(color: Colors.white54, fontSize: 11, letterSpacing: 1.1, fontWeight: FontWeight.w600)),
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    final pages = r._pages;
+    final scroll = r._scrollView;
+    final theme = Theme.of(context);
+    final sliderTheme = SliderTheme.of(context).copyWith(
+      activeTrackColor: Colors.white,
+      inactiveTrackColor: Colors.white24,
+      thumbColor: Colors.white,
+      overlayColor: Colors.white12,
+      trackHeight: 3,
+    );
+    return ClipRRect(
+      borderRadius: const BorderRadius.vertical(top: Radius.circular(26)),
+      child: BackdropFilter(
+        filter: ui.ImageFilter.blur(sigmaX: 24, sigmaY: 24),
+        child: Material(
+          color: const Color(0xB3141418),
+          shape: Border(top: BorderSide(color: Colors.white.withAlpha(40))),
+          child: SafeArea(
+            top: false,
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
+              child: Theme(
+                data: theme.copyWith(
+                  textTheme: theme.textTheme.apply(bodyColor: Colors.white, displayColor: Colors.white),
+                  listTileTheme: const ListTileThemeData(textColor: Colors.white, iconColor: Colors.white70),
+                ),
+                child: SliderTheme(
+                  data: sliderTheme,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Center(
+                        child: Container(
+                          width: 40,
+                          height: 4,
+                          decoration: BoxDecoration(color: Colors.white38, borderRadius: BorderRadius.circular(2)),
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(r.widget.article.title,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w600)),
+                                Text(
+                                    [
+                                      if (r.widget.chapters.length > 1) r._chapter.title,
+                                      if (pages != null) 'Page ${r._current + 1} of ${pages.length}',
+                                    ].join('  ·  '),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(color: Colors.white60, fontSize: 12.5)),
+                              ],
+                            ),
+                          ),
+                          IconButton.filledTonal(
+                            tooltip: 'Close comic',
+                            style: IconButton.styleFrom(backgroundColor: Colors.white12, foregroundColor: Colors.white),
+                            onPressed: () {
+                              Navigator.of(context).pop();
+                              Navigator.of(r.context).pop();
+                            },
+                            icon: const Icon(Icons.close),
+                          ),
+                        ],
+                      ),
+                      if (pages != null && pages.length > 1) ...[
+                        _label('Page'),
+                        Directionality(
+                          textDirection: store.rtl && !scroll ? TextDirection.rtl : TextDirection.ltr,
+                          child: Slider(
+                            value: r._current.clamp(0, pages.length - 1).toDouble(),
+                            min: 0,
+                            max: (pages.length - 1).toDouble(),
+                            divisions: pages.length - 1,
+                            label: '${r._current + 1}',
+                            onChanged: (v) => _update(() => r._goToPage(v.round())),
+                          ),
+                        ),
+                      ],
+                      _label('View'),
+                      SegmentedButton<String>(
+                        style: SegmentedButton.styleFrom(
+                          foregroundColor: Colors.white70,
+                          selectedForegroundColor: Colors.black,
+                          selectedBackgroundColor: Colors.white,
+                          side: const BorderSide(color: Colors.white24),
+                        ),
+                        segments: const [
+                          ButtonSegment(value: 'scroll', icon: Icon(Icons.view_day_outlined), label: Text('Scroll')),
+                          ButtonSegment(value: 'book', icon: Icon(Icons.auto_stories_outlined), label: Text('Book')),
+                        ],
+                        selected: {scroll ? 'scroll' : 'book'},
+                        onSelectionChanged: (v) => _update(() => r._switchViewer(v.first)),
+                      ),
+                      const SizedBox(height: 4),
+                      SwitchListTile(
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+                        title: const Text('Read right to left'),
+                        value: store.rtl,
+                        onChanged: scroll ? null : (v) => _update(() => store.setRtl(v)),
+                      ),
+                      SwitchListTile(
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+                        title: const Text('Translate to English'),
+                        value: store.translate,
+                        onChanged: (_) => _update(r._toggleTranslate),
+                      ),
+                      _label('Magnifier  ·  double-tap and hold'),
+                      Row(children: [
+                        const SizedBox(width: 92, child: Text('Bubble Size', style: TextStyle(color: Colors.white))),
+                        Expanded(
+                          child: Slider(
+                            value: store.magnifierSize.clamp(100, 300),
+                            min: 100,
+                            max: 300,
+                            onChanged: (v) => _update(() => store.setMagnifier(size: v)),
+                          ),
+                        ),
+                      ]),
+                      Row(children: [
+                        const SizedBox(width: 92, child: Text('Intensity', style: TextStyle(color: Colors.white))),
+                        Expanded(
+                          child: Slider(
+                            value: store.magnifierZoom.clamp(1.25, 4),
+                            min: 1.25,
+                            max: 4,
+                            label: '${store.magnifierZoom.toStringAsFixed(1)}×',
+                            divisions: 11,
+                            onChanged: (v) => _update(() => store.setMagnifier(zoom: v)),
+                          ),
+                        ),
+                      ]),
+                      if (r.widget.chapters.length > 1) ...[
+                        const SizedBox(height: 8),
+                        Row(children: [
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              style: OutlinedButton.styleFrom(
+                                  foregroundColor: Colors.white, side: const BorderSide(color: Colors.white24)),
+                              onPressed: () {
+                                Navigator.of(context).pop();
+                                r._goChapter(-1);
+                              },
+                              icon: const Icon(Icons.skip_previous),
+                              label: const Text('Previous'),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              style: OutlinedButton.styleFrom(
+                                  foregroundColor: Colors.white, side: const BorderSide(color: Colors.white24)),
+                              onPressed: () {
+                                Navigator.of(context).pop();
+                                r._goChapter(1);
+                              },
+                              icon: const Icon(Icons.skip_next),
+                              label: const Text('Next chapter'),
+                            ),
+                          ),
+                        ]),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }

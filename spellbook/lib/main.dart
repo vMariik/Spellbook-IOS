@@ -1,4 +1,7 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
+import 'package:sqflite/sqflite.dart';
 
 import 'browser.dart';
 import 'db.dart';
@@ -16,6 +19,11 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   browser.install();
   await store.load();
+  if (Platform.isAndroid) {
+    // Two database threads, so exact result counts run beside searches.
+    // ignore: deprecated_member_use
+    await Sqflite.devSetOptions(SqfliteOptions()..androidThreadCount = 2);
+  }
   await db.open();
   // Sites added with older versions move to their dedicated engines.
   var upgraded = false;

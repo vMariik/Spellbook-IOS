@@ -38,6 +38,7 @@ class _SearchScreenState extends State<SearchScreen> {
   // and shown when the person taps the "new comics" pill.
   int? _upTo;
   int _newCount = 0;
+  bool _exact = true; // false while a 10,000+ count is being finished
 
   @override
   void initState() {
@@ -233,7 +234,26 @@ class _SearchScreenState extends State<SearchScreen> {
           dedupe: store.hideDuplicates,
           upTo: _upTo,
           sources: _sources, excluded: store.excludedTagList);
-      if (gen == _generation && mounted) setState(() => _total = total);
+      if (gen == _generation && mounted) {
+        setState(() {
+          _total = total;
+          _exact = total <= countCap;
+        });
+      }
+      if (total > countCap) {
+        // A quick count stops at 10,000; the exact one is counted on a
+        // second connection so it never holds up the results.
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+        if (gen != _generation || !mounted) return;
+        final exact = await db.exactCount(store.effectiveQuery(_query),
+            dedupe: store.hideDuplicates, upTo: _upTo, sources: _sources, excluded: store.excludedTagList);
+        if (gen == _generation && mounted) {
+          setState(() {
+            _total = exact;
+            _exact = true;
+          });
+        }
+      }
     } catch (_) {}
   }
 
@@ -508,7 +528,7 @@ class _SearchScreenState extends State<SearchScreen> {
               padding: const EdgeInsets.fromLTRB(20, 2, 20, 6),
               child: Row(
                 children: [
-                  Text('${_total > countCap ? '${_fmt(countCap)}+' : _fmt(_total)} results',
+                  Text('${_fmt(_total)}${_total > countCap && !_exact ? '+' : ''} results',
                       style: theme.textTheme.labelMedium?.copyWith(color: theme.colorScheme.outline)),
                   const Spacer(),
                   if (_webBusy)

@@ -43,12 +43,62 @@ class AppDb {
   final ValueNotifier<double?> upgrade = ValueNotifier(null);
 
   final Map<String, int> _tids = {};
+  String? _path;
+  Database? _counter;
+  Future<int>? _counting;
+  Future<int> Function()? _nextCount;
+
+  /// A second, read-only connection used only for exact counts, so a long
+  /// count never holds up showing or scrolling results.
+  Future<Database> _counterDb() async =>
+      _counter ??= await openDatabase(_path!, readOnly: true, singleInstance: false);
+
+  /// The exact number of matches (no 10,000 limit), counted on the second
+  /// connection. If several are asked for while one runs, only the latest
+  /// is counted next.
+  Future<int> exactCount(
+    String query, {
+    required Map<String, String> sources,
+    List<Tag> excluded = const [],
+    bool dedupe = false,
+    int? upTo,
+  }) async {
+    final where = await _where(query, sources, excluded, dedupe, upTo, forCount: true);
+    final sql = where.sql.replaceFirst('a.source_id IN', '+a.source_id IN');
+    Future<int> run() async {
+      final rows = await (await _counterDb()).rawQuery('SELECT COUNT(*) AS c FROM articles a WHERE $sql', where.args);
+      return (rows.first['c'] as num?)?.toInt() ?? 0;
+    }
+
+    while (_counting != null) {
+      final mine = run;
+      _nextCount = mine;
+      try {
+        await _counting;
+      } catch (_) {}
+      if (_nextCount != mine) throw StateError('superseded');
+    }
+    final f = run();
+    _counting = f;
+    try {
+      return await f;
+    } finally {
+      _counting = null;
+      _nextCount = null;
+    }
+  }
 
   Future<String> get _oldPath async => p.join(await getDatabasesPath(), 'folio_index.db');
 
   Future<void> open() async {
     final path = p.join(await getDatabasesPath(), 'spellbook_v5.db');
+    _path = path;
     _db = await openDatabase(path, onCreate: null);
+    try {
+      // Write-ahead logging: the counting connection can read while the
+      // app writes, without either waiting for the other.
+      await _db!.rawQuery('PRAGMA journal_mode=WAL');
+    } catch (_) {}
     if ((await _db!.rawQuery("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'articles'")).isEmpty) {
       await createSchema(_db!);
       await _db!.execute('PRAGMA user_version = ${dupVersion + 1}');
@@ -516,11 +566,14 @@ class AppDb {
     bool dedupe = false,
     int? upTo,
     int? after,
+    bool exact = false,
   }) async {
     final where = await _where(query, sources, excluded, dedupe, upTo, forCount: true, after: after);
     final sql = where.sql.replaceFirst('a.source_id IN', '+a.source_id IN');
     final rows = await _d.rawQuery(
-        'SELECT COUNT(*) AS c FROM (SELECT 1 FROM articles a WHERE $sql LIMIT ${countCap + 1})',
+        exact
+            ? 'SELECT COUNT(*) AS c FROM articles a WHERE $sql'
+            : 'SELECT COUNT(*) AS c FROM (SELECT 1 FROM articles a WHERE $sql LIMIT ${countCap + 1})',
         where.args);
     return (rows.first['c'] as num?)?.toInt() ?? 0;
   }

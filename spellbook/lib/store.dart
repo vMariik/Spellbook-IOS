@@ -99,7 +99,9 @@ class AppStore extends ChangeNotifier {
   int accent = 0xFF8E6CEF; // Color Setting
   String defaultTag = ''; // added to every search, e.g. language:english
   List<String> blurredTags = []; // covers with these tags are blurred
-  bool showPageNumber = false; // viewer: page number indicator
+  bool showPageNumber = true; // viewer: page number indicator (fades)
+  double magnifierSize = 170; // reader: magnifier bubble diameter
+  double magnifierZoom = 2.0; // reader: magnifier strength
   bool showSlider = false; // viewer: page slider in the top bar menu area
   bool webtoonPadding = false; // viewer: gap between pages in scroll view
   bool pageAnimation = true; // viewer: animate page turns
@@ -142,7 +144,9 @@ class AppStore extends ChangeNotifier {
     accent = p.getInt('accent') ?? 0xFF8E6CEF;
     defaultTag = p.getString('defaultTag') ?? '';
     blurredTags = p.getStringList('blurredTags') ?? [];
-    showPageNumber = p.getBool('showPageNumber') ?? false;
+    showPageNumber = p.getBool('showPageNumber') ?? true;
+    magnifierSize = p.getDouble('magnifierSize') ?? 170;
+    magnifierZoom = p.getDouble('magnifierZoom') ?? 2.0;
     showSlider = p.getBool('showSlider') ?? false;
     webtoonPadding = p.getBool('webtoonPadding') ?? false;
     pageAnimation = p.getBool('pageAnimation') ?? true;
@@ -349,6 +353,18 @@ class AppStore extends ChangeNotifier {
   void setRecordPrompt(bool v) {
     recordPrompt = v;
     _prefs?.setBool('recordPrompt', v);
+    notifyListeners();
+  }
+
+  void setMagnifier({double? size, double? zoom}) {
+    if (size != null) {
+      magnifierSize = size;
+      _prefs?.setDouble('magnifierSize', size);
+    }
+    if (zoom != null) {
+      magnifierZoom = zoom;
+      _prefs?.setDouble('magnifierZoom', zoom);
+    }
     notifyListeners();
   }
 
