@@ -356,10 +356,18 @@ class _ReaderScreenState extends State<ReaderScreen> {
   Widget build(BuildContext context) {
     final pages = _pages;
     final size = store.magnifierSize;
+    // Wider than tall as the Shape slider goes up (same area as the circle).
+    final oval = store.magnifierOval.clamp(1.0, 2.5);
+    final w = size * math.sqrt(oval);
+    final h = size / math.sqrt(oval);
     final media = MediaQuery.of(context);
-    // The bubble sits above the finger so the finger doesn't hide it.
-    final lift = size * 0.75;
-    final center = Offset(_magPos.dx, math.max(size / 2 + media.padding.top, _magPos.dy - lift));
+    // The bubble sits above the finger so the finger doesn't hide it, and
+    // shows what's under its own centre.
+    final lift = h * 0.5 + 44;
+    final center = Offset(
+      _magPos.dx.clamp(w / 2, media.size.width - w / 2),
+      math.max(h / 2 + media.padding.top, _magPos.dy - lift),
+    );
     return Scaffold(
       backgroundColor: Colors.black,
       body: Stack(
@@ -385,21 +393,23 @@ class _ReaderScreenState extends State<ReaderScreen> {
             ),
           if (_magnifying)
             Positioned(
-              left: center.dx - size / 2,
-              top: center.dy - size / 2,
+              left: center.dx - w / 2,
+              top: center.dy - h / 2,
               child: IgnorePointer(
-                child: RawMagnifier(
-                  size: Size(size, size),
-                  magnificationScale: store.magnifierZoom,
-                  focalPointOffset: _magPos - center,
-                  decoration: const MagnifierDecoration(
-                    shape: CircleBorder(side: BorderSide(color: Color(0x73FFFFFF), width: 1.2)),
-                    shadows: [
-                      BoxShadow(color: Color(0x66000000), blurRadius: 18, offset: Offset(0, 8)),
-                      BoxShadow(color: Color(0x33FFFFFF), blurRadius: 2, spreadRadius: -1),
-                    ],
-                  ),
-                  child: const _GlassSheen(),
+                child: Stack(
+                  children: [
+                    // No shadow under the lens: the lens shows what's behind
+                    // it, so a shadow there would darken the magnified page.
+                    RawMagnifier(
+                      size: Size(w, h),
+                      magnificationScale: store.magnifierZoom,
+                      decoration: const MagnifierDecoration(
+                        shape: OvalBorder(side: BorderSide(color: Color(0xCCFFFFFF), width: 1.5)),
+                      ),
+                    ),
+                    // Glass rim and highlight, drawn on top.
+                    SizedBox(width: w, height: h, child: const GlassSheen()),
+                  ],
                 ),
               ),
             ),
@@ -933,24 +943,43 @@ class _HandleState extends State<_Handle> {
 
 /// A light glass look over the magnifier: a soft highlight at the top and
 /// a faint rim.
-class _GlassSheen extends StatelessWidget {
-  const _GlassSheen();
+/// (Public for the preview test.)
+class GlassSheen extends StatelessWidget {
+  const GlassSheen({super.key});
 
   @override
-  Widget build(BuildContext context) {
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        shape: BoxShape.circle,
-        gradient: const RadialGradient(
-          center: Alignment(-0.35, -0.55),
-          radius: 0.9,
-          colors: [Color(0x33FFFFFF), Color(0x08FFFFFF), Color(0x00FFFFFF), Color(0x1AFFFFFF)],
-          stops: [0, 0.35, 0.8, 1],
-        ),
-        border: Border.all(color: const Color(0x26FFFFFF), width: 3),
-      ),
-    );
+  Widget build(BuildContext context) => const CustomPaint(painter: _SheenPainter());
+}
+
+class _SheenPainter extends CustomPainter {
+  const _SheenPainter();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final r = Offset.zero & size;
+    // A dark hairline outside the white rim, so the edge shows on white pages.
+    canvas.drawOval(
+        r.inflate(1.5),
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.2
+          ..color = const Color(0x59000000));
+    // A thin glassy highlight along the top edge only; the middle stays clear.
+    final highlight = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 3
+      ..strokeCap = StrokeCap.round
+      ..shader = const LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        colors: [Color(0x8CFFFFFF), Color(0x00FFFFFF)],
+        stops: [0, 0.45],
+      ).createShader(r);
+    canvas.drawArc(r.deflate(3), math.pi * 1.1, math.pi * 0.8, false, highlight);
   }
+
+  @override
+  bool shouldRepaint(_SheenPainter old) => false;
 }
 
 /// The reading menu that slides up from the bottom (frosted glass).
@@ -1115,6 +1144,26 @@ class _ReaderMenuState extends State<_ReaderMenu> {
                             label: '${store.magnifierZoom.toStringAsFixed(1)}×',
                             divisions: 11,
                             onChanged: (v) => _update(() => store.setMagnifier(zoom: v)),
+                          ),
+                        ),
+                      ]),
+                      Row(children: [
+                        const SizedBox(width: 92, child: Text('Shape', style: TextStyle(color: Colors.white))),
+                        const Icon(Icons.circle_outlined, size: 16, color: Colors.white54),
+                        Expanded(
+                          child: Slider(
+                            value: store.magnifierOval.clamp(1.0, 2.5),
+                            min: 1,
+                            max: 2.5,
+                            onChanged: (v) => _update(() => store.setMagnifier(oval: v)),
+                          ),
+                        ),
+                        Container(
+                          width: 22,
+                          height: 12,
+                          decoration: BoxDecoration(
+                            border: Border.all(color: Colors.white54, width: 1.6),
+                            borderRadius: const BorderRadius.all(Radius.elliptical(11, 6)),
                           ),
                         ),
                       ]),

@@ -307,8 +307,8 @@ class _ArticleSheetState extends State<_ArticleSheet> {
                   content: Text(
                       'You read up to page ${last.page + 1} of ${last.chapterTitle} before. Continue from there?'),
                   actions: [
-                    TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('No')),
-                    FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Yes')),
+                    TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Start Over')),
+                    FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Continue')),
                   ],
                 ),
               ) ??

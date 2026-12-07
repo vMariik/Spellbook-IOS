@@ -89,6 +89,25 @@ class Indexer extends ChangeNotifier {
   }
 
   /// Checks the site for comics added since the last run, then fills tags.
+  bool isRunning(String id) => _running.contains(id);
+
+  /// Checks every site that's switched on: finished ones look for new
+  /// comics, unfinished ones carry on indexing. Returns how many started.
+  int updateAll() {
+    var n = 0;
+    for (final s in store.enabledSources) {
+      if (_running.contains(s.id)) continue;
+      n++;
+      if (s.profile['listDone'] == true) {
+        unawaited(update(s));
+      } else {
+        s.profile.remove('paused');
+        unawaited(run(s));
+      }
+    }
+    return n;
+  }
+
   Future<void> update(SourceConfig s) async {
     s.profile.remove('paused');
     await db.retryFailed(s.id);

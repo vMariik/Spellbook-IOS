@@ -102,6 +102,7 @@ class AppStore extends ChangeNotifier {
   bool showPageNumber = true; // viewer: page number indicator (fades)
   double magnifierSize = 170; // reader: magnifier bubble diameter
   double magnifierZoom = 2.0; // reader: magnifier strength
+  double magnifierOval = 1.0; // reader: magnifier width ÷ height (1 = circle)
   bool showSlider = false; // viewer: page slider in the top bar menu area
   bool webtoonPadding = false; // viewer: gap between pages in scroll view
   bool pageAnimation = true; // viewer: animate page turns
@@ -147,6 +148,7 @@ class AppStore extends ChangeNotifier {
     showPageNumber = p.getBool('showPageNumber') ?? true;
     magnifierSize = p.getDouble('magnifierSize') ?? 170;
     magnifierZoom = p.getDouble('magnifierZoom') ?? 2.0;
+    magnifierOval = p.getDouble('magnifierOval') ?? 1.0;
     showSlider = p.getBool('showSlider') ?? false;
     webtoonPadding = p.getBool('webtoonPadding') ?? false;
     pageAnimation = p.getBool('pageAnimation') ?? true;
@@ -356,7 +358,11 @@ class AppStore extends ChangeNotifier {
     notifyListeners();
   }
 
-  void setMagnifier({double? size, double? zoom}) {
+  void setMagnifier({double? size, double? zoom, double? oval}) {
+    if (oval != null) {
+      magnifierOval = oval;
+      _prefs?.setDouble('magnifierOval', oval);
+    }
     if (size != null) {
       magnifierSize = size;
       _prefs?.setDouble('magnifierSize', size);

@@ -172,7 +172,7 @@ class HomeBody extends StatelessWidget {
           slivers: [
             SliverAppBar(
               pinned: true,
-              centerTitle: false,
+              centerTitle: true,
               title: const Text(
                 'Spellbook',
                 style: TextStyle(fontFamily: 'CinzelDecorative', fontWeight: FontWeight.w700, fontSize: 26, letterSpacing: 0.5),

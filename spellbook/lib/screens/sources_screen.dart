@@ -433,8 +433,29 @@ class SourcesScreen extends StatelessWidget {
                 )
               : ListView.builder(
                   padding: const EdgeInsets.only(bottom: 96),
-                  itemCount: sources.length,
-                  itemBuilder: (_, i) {
+                  itemCount: sources.length + 1,
+                  itemBuilder: (_, row) {
+                    if (row == 0) {
+                      final busy = store.enabledSources.where((x) => indexer.isRunning(x.id)).length;
+                      return Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                        child: FilledButton.tonalIcon(
+                          style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(46)),
+                          onPressed: busy == store.enabledSources.length
+                              ? null
+                              : () {
+                                  final n = indexer.updateAll();
+                                  showSnack(context,
+                                      n == 0 ? 'Every site is already updating.' : 'Checking $n ${n == 1 ? 'site' : 'sites'} for new comics…');
+                                },
+                          icon: const Icon(Icons.sync),
+                          label: Text(busy == 0
+                              ? 'Update all sites'
+                              : 'Update all sites  ·  $busy running'),
+                        ),
+                      );
+                    }
+                    final i = row - 1;
                     final s = sources[i];
                     final st = indexer.statusOf(s.id);
                     final progress = st.phase == 'tags' && st.total > 0
