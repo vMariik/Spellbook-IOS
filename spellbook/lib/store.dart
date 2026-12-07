@@ -102,6 +102,7 @@ class AppStore extends ChangeNotifier {
   bool showPageNumber = true; // viewer: page number indicator (fades)
   double magnifierSize = 170; // reader: magnifier bubble diameter
   double magnifierZoom = 2.0; // reader: magnifier strength
+  int orderVersion = 0; // 1: "Latest" spreads sites evenly
   double magnifierOval = 1.0; // reader: magnifier width ÷ height (1 = circle)
   bool showSlider = false; // viewer: page slider in the top bar menu area
   bool webtoonPadding = false; // viewer: gap between pages in scroll view
@@ -149,6 +150,7 @@ class AppStore extends ChangeNotifier {
     magnifierSize = p.getDouble('magnifierSize') ?? 170;
     magnifierZoom = p.getDouble('magnifierZoom') ?? 2.0;
     magnifierOval = p.getDouble('magnifierOval') ?? 1.0;
+    orderVersion = p.getInt('orderVersion') ?? 0;
     showSlider = p.getBool('showSlider') ?? false;
     webtoonPadding = p.getBool('webtoonPadding') ?? false;
     pageAnimation = p.getBool('pageAnimation') ?? true;
@@ -356,6 +358,11 @@ class AppStore extends ChangeNotifier {
     recordPrompt = v;
     _prefs?.setBool('recordPrompt', v);
     notifyListeners();
+  }
+
+  void setOrderVersion(int v) {
+    orderVersion = v;
+    _prefs?.setInt('orderVersion', v);
   }
 
   void setMagnifier({double? size, double? zoom, double? oval}) {

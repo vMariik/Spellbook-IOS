@@ -103,6 +103,8 @@ class AppDb {
       await createSchema(_db!);
       await _db!.execute('PRAGMA user_version = ${dupVersion + 1}');
     }
+    await _db!.execute('CREATE INDEX IF NOT EXISTS idx_articles_added ON articles(added)');
+    await _db!.execute('CREATE INDEX IF NOT EXISTS idx_articles_dup ON articles(dup, added)');
     if (File(await _oldPath).existsSync()) upgrade.value = 0;
   }
 
@@ -350,6 +352,56 @@ class AppDb {
     return (r.first['m'] as int?) ?? 0;
   }
 
+  Future<int> minOrder() async {
+    final rows = await _d.rawQuery('SELECT MIN(added) AS m FROM articles');
+    return (rows.first['m'] as num?)?.toInt() ?? 0;
+  }
+
+  /// Sort position of the newest comics after [rebalance]; updates add
+  /// newer comics above it.
+  static const int balancedTop = 1000000000000;
+
+  /// Spreads every site evenly through "Latest": each site keeps its own
+  /// order, and a comic's place is how far down its own site it is (the
+  /// newest of every site first, then the next, and so on), so one big
+  /// site never fills the first pages. Runs in slices with progress.
+  Future<void> rebalance() async {
+    final sources = [
+      for (final r in await _d.rawQuery('SELECT source_id, COUNT(*) AS n FROM articles GROUP BY source_id'))
+        (r['source_id'] as String, (r['n'] as num).toInt()),
+    ];
+    final total = sources.fold<int>(0, (n, x) => n + x.$2);
+    if (total == 0) return;
+    upgrade.value = 0;
+    var done = 0;
+    // Rewriting every sort position is much faster without the index on
+    // it; it's rebuilt once at the end.
+    await _d.execute('DROP INDEX IF EXISTS idx_articles_added');
+    await _d.execute('DROP INDEX IF EXISTS idx_articles_dup');
+    for (final (id, n) in sources) {
+      await _d.transaction((txn) async {
+        // A numbered list of the site's comics, newest first (rowids are
+        // given in insertion order), then one UPDATE from it.
+        await txn.execute('DROP TABLE IF EXISTS temp.rank');
+        await txn.execute('CREATE TEMP TABLE rank(pos INTEGER PRIMARY KEY, aid INTEGER NOT NULL)');
+        await txn.execute(
+            'INSERT INTO rank(aid) SELECT id FROM articles WHERE source_id = ? ORDER BY added DESC, id DESC', [id]);
+        await txn.execute('CREATE UNIQUE INDEX temp.idx_rank_aid ON rank(aid)');
+        await txn.execute(
+          'UPDATE articles SET added = ? - ((SELECT pos FROM rank WHERE aid = articles.id) - 1) * 1000000000 / ? '
+          'WHERE source_id = ?',
+          [balancedTop, n, id],
+        );
+        await txn.execute('DROP TABLE temp.rank');
+      });
+      done += n;
+      upgrade.value = done / total * 0.9;
+    }
+    await _d.execute('CREATE INDEX IF NOT EXISTS idx_articles_added ON articles(added)');
+    await _d.execute('CREATE INDEX IF NOT EXISTS idx_articles_dup ON articles(dup, added)');
+    upgrade.value = null;
+  }
+
   Future<int> maxOrder() async {
     final rows = await _d.rawQuery('SELECT MAX(added) AS m FROM articles');
     return (rows.first['m'] as num?)?.toInt() ?? 0;
@@ -360,11 +412,11 @@ class AppDb {
   /// replace what an earlier on-phone index saved. Returns how many were new.
   Future<int> importPack(String sourceId, String path) async {
     final before = (await counts(sourceId)).total;
-    final top = await maxOrder();
+    // Below everything for now; [rebalance] (run after) spreads it in.
+    final bottom = await minOrder();
     await _d.execute('ATTACH DATABASE ? AS pack', [path]);
     try {
-      final maxOrd = ((await _d.rawQuery('SELECT MAX(ord) AS m FROM pack.articles')).first['m'] as int?) ?? 0;
-      final base = top + maxOrd + 1000;
+      final base = bottom - 1000;
       await _d.transaction((txn) async {
         await txn.execute('INSERT OR IGNORE INTO tag_names(ns, name) SELECT DISTINCT ns, name FROM pack.tags');
         await txn.execute(

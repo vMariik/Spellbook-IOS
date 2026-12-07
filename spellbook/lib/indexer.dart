@@ -91,6 +91,36 @@ class Indexer extends ChangeNotifier {
   /// Checks the site for comics added since the last run, then fills tags.
   bool isRunning(String id) => _running.contains(id);
 
+  bool _rebalancing = false;
+
+  /// Spreads all sites evenly through "Latest" (after a site's first full
+  /// index or a ready-made index).
+  Future<void> _rebalanceSoon() async {
+    if (_rebalancing) return;
+    _rebalancing = true;
+    try {
+      await db.rebalance();
+      // Interrupted first indexes carry on below everything (see run).
+      for (final s in store.sources) {
+        s.profile.remove('nextOrder');
+      }
+      store.saveSources(notify: false);
+      _order = await db.maxOrder();
+      store.setOrderVersion(1);
+    } catch (_) {
+      db.upgrade.value = null;
+    } finally {
+      _rebalancing = false;
+    }
+    notifyListeners();
+  }
+
+  /// Once: spreads out libraries where one site's first index filled the
+  /// top of "Latest".
+  Future<void> rebalanceIfNeeded() async {
+    if (store.orderVersion < 1) await _rebalanceSoon();
+  }
+
   /// Checks every site that's switched on: finished ones look for new
   /// comics, unfinished ones carry on indexing. Returns how many started.
   int updateAll() {
@@ -136,7 +166,7 @@ class Indexer extends ChangeNotifier {
     while (_running.contains(s.id)) {
       await Future<void>.delayed(const Duration(milliseconds: 200));
     }
-    _order = await db.maxOrder();
+    await _rebalanceSoon();
     s.profile
       ..['listDone'] = true
       ..['lastUpdate'] = made.millisecondsSinceEpoch
@@ -204,7 +234,12 @@ class Indexer extends ChangeNotifier {
         // A listing that was interrupted carries on just below where it
         // stopped, so the catalog keeps the site's order.
         final resumeAt = (s.profile['nextOrder'] as num?)?.toInt();
-        final runTop = (!update && resumeAt != null) ? resumeAt : _order + 1000000;
+        // Updates put new comics on top. A site's first full index goes
+        // below everything, so a big new site doesn't fill the first pages
+        // of "Latest"; when it's done, every site is spread in evenly.
+        final runTop = update
+            ? _order + 1000000
+            : (resumeAt ?? (await db.minOrder()) - 1000);
         var seq = 0;
         while (!_stop.contains(s.id) && page <= engine.maxListPages) {
           final res = await _retry(
@@ -256,6 +291,7 @@ class Indexer extends ChangeNotifier {
         }
         if (runTop > _order) _order = runTop;
         if (_stop.contains(s.id)) return;
+        if (!update) unawaited(_rebalanceSoon());
         final started = (s.profile['update'] as Map?)?['started'] as num?;
         s.profile.remove('update');
         if (started != null) s.profile['lastUpdate'] = started.toInt();

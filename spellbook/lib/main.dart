@@ -51,6 +51,7 @@ Future<void> main() async {
   } catch (_) {
     db.upgrade.value = null;
   }
+  await indexer.rebalanceIfNeeded();
   indexer.resumeAll();
 }
 
