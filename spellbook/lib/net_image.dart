@@ -13,6 +13,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
 import 'package:http/http.dart' as http;
 
+import 'engine/hitomi.dart';
 import 'net.dart';
 
 class NetImage extends ImageProvider<NetImage> {
@@ -155,6 +156,13 @@ class ImageFetcher {
 
   Future<Uint8List> _get(String url, Map<String, String> headers, void Function(int, int?) progress) async {
     final file = File('${(await _cacheDir()).path}/${_name(url)}');
+    if (!file.existsSync() && isHitomiCoverRef(url)) {
+      // Hitomi covers are looked up the first time they're shown.
+      final real = await hitomiResolveCover(url);
+      final bytes = await _get(real, {'Referer': 'https://hitomi.la/', ...headers}, progress);
+      unawaited(file.writeAsBytes(bytes, flush: false).then((_) {}, onError: (_) {}));
+      return bytes;
+    }
     if (file.existsSync()) {
       final bytes = await file.readAsBytes();
       if (bytes.isNotEmpty) return bytes;

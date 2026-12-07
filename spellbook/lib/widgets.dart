@@ -140,7 +140,10 @@ Widget articleView({
         ),
       )
     else
-      SliverList(
+      // Every row has the same height, so scrolling back up never has to
+      // re-measure rows (which made the list jump).
+      SliverFixedExtentList(
+        itemExtent: mode >= 4 ? 202 : (mode >= 3 ? 142 : 98),
         delegate: SliverChildBuilderDelegate(
           (context, i) => _ListCell(
             article: items[i],
@@ -153,7 +156,7 @@ Widget articleView({
       ),
     if (footer != null) SliverToBoxAdapter(child: footer),
   ];
-  return CustomScrollView(controller: controller, slivers: slivers);
+  return CustomScrollView(controller: controller, cacheExtent: 900, slivers: slivers);
 }
 
 class _GridCell extends StatelessWidget {

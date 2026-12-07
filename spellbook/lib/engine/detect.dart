@@ -81,6 +81,12 @@ Future<DetectResult> detectSite(String input) async {
     if (first.items.isEmpty) throw SiteException('Luscious returned no albums.');
     return DetectResult(s, first.items, null);
   }
+  if (normHost(uri.host) == 'hitomi.la') {
+    final s = SourceConfig(id: id, name: 'Hitomi', url: 'https://hitomi.la/', engine: 'hitomi');
+    final first = await createEngine(s).listPage(null, 1);
+    if (first.items.isEmpty) throw SiteException('Hitomi returned no comics.');
+    return DetectResult(s, first.items, null);
+  }
   if (normHost(uri.host) == 'nhentai.net') {
     final s = SourceConfig(id: id, name: 'nhentai', url: 'https://nhentai.net/', engine: 'nhentai');
     final first = await createEngine(s).listPage(null, 1);
@@ -210,6 +216,7 @@ bool upgradeEngine(SourceConfig s) {
   if (host.endsWith('luscious.net')) engine = 'luscious';
   if (host == 'multporn.net') engine = 'multporn';
   if (host == 'nhentai.net') engine = 'nhentai';
+  if (host == 'hitomi.la') engine = 'hitomi';
   if (host.endsWith('8muses.com')) engine = 'eightmuses';
   if (host == 'allporncomic.com') engine = 'madara';
   if (engine == null || s.engine == engine) return false;

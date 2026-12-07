@@ -413,6 +413,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
       return ListView.builder(
         controller: _scrollCtl,
         padding: EdgeInsets.zero,
+        // Keep a few pages around the screen built (and measured).
+        cacheExtent: 3000,
         itemCount: pages.length + 1,
         itemBuilder: (_, i) => i == pages.length
             ? _endOfChapter()
@@ -511,10 +513,56 @@ class _PageImage extends StatefulWidget {
 class _PageImageState extends State<_PageImage> {
   int _attempt = 0;
 
-  Widget _placeholder({double? value}) => SizedBox(
-        height: widget.scroll ? 520 : null,
-        child: Center(child: CircularProgressIndicator(value: value)),
-      );
+  // Each page's shape (width / height), remembered so that pages above
+  // the screen keep their height when scrolled back to: without it the
+  // list re-measures them and jumps.
+  static final Map<String, double> _aspects = {};
+  static double _typical = 0.7;
+
+  ImageStream? _stream;
+  ImageStreamListener? _listener;
+  String? _url;
+
+  void _measure(String url) {
+    if (_url == url) return;
+    _unlisten();
+    _url = url;
+    if (_aspects.containsKey(url)) return;
+    final stream = NetImage(url, headers: widget.headers).resolve(createLocalImageConfiguration(context));
+    final listener = ImageStreamListener((info, _) {
+      final a = info.image.width / info.image.height;
+      _aspects[url] = a;
+      _typical = a;
+      if (_aspects.length > 3000) _aspects.clear();
+      if (mounted) setState(() {});
+      _unlisten();
+    }, onError: (_, __) {});
+    stream.addListener(listener);
+    _stream = stream;
+    _listener = listener;
+  }
+
+  void _unlisten() {
+    final l = _listener;
+    if (l != null) _stream?.removeListener(l);
+    _stream = null;
+    _listener = null;
+  }
+
+  @override
+  void dispose() {
+    _unlisten();
+    super.dispose();
+  }
+
+  double _aspectOf(String? url) => (url == null ? null : _aspects[url]) ?? _typical;
+
+  Widget _placeholder({double? value, String? url}) => widget.scroll
+      ? AspectRatio(
+          aspectRatio: _aspectOf(url),
+          child: Center(child: CircularProgressIndicator(value: value)),
+        )
+      : Center(child: CircularProgressIndicator(value: value));
 
   Widget _failed(VoidCallback retry) => SizedBox(
         height: 320,
@@ -539,22 +587,27 @@ class _PageImageState extends State<_PageImage> {
         if (snap.hasError) return _failed(widget.onRetry);
         final url = snap.data;
         if (url == null) return _placeholder();
-        return Image(
+        if (widget.scroll) _measure(url);
+        final image = Image(
           image: NetImage(url, headers: widget.headers),
           key: ValueKey('$url#$_attempt'),
-          fit: widget.scroll ? BoxFit.fitWidth : BoxFit.contain,
+          fit: widget.scroll ? BoxFit.fill : BoxFit.contain,
           width: widget.scroll ? double.infinity : null,
           gaplessPlayback: true,
           loadingBuilder: (context, child, progress) {
             if (progress == null) return child;
             final total = progress.expectedTotalBytes;
-            return _placeholder(value: total == null ? null : progress.cumulativeBytesLoaded / total);
+            return _placeholder(
+                value: total == null ? null : progress.cumulativeBytesLoaded / total, url: url);
           },
           errorBuilder: (context, error, stack) => _failed(() {
             NetImage(url, headers: widget.headers).evict();
             setState(() => _attempt++);
           }),
         );
+        // In the scrolling reader every page has a fixed shape box, so its
+        // height never changes once laid out.
+        return widget.scroll ? AspectRatio(aspectRatio: _aspectOf(url), child: image) : image;
       },
     );
   }

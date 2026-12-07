@@ -8,7 +8,6 @@ import 'package:sqflite/sqflite.dart';
 import 'models.dart';
 import 'query.dart';
 import 'tags.dart';
-import 'versions.dart' show coreTitle;
 
 /// The local index of every comic and tag found on the user's sites.
 final AppDb db = AppDb();
@@ -49,7 +48,11 @@ class AppDb {
 
   Future<void> open() async {
     final path = p.join(await getDatabasesPath(), 'spellbook_v5.db');
-    _db = await openDatabase(path, version: 1, onCreate: (d, v) => createSchema(d));
+    _db = await openDatabase(path, onCreate: null);
+    if ((await _db!.rawQuery("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'articles'")).isEmpty) {
+      await createSchema(_db!);
+      await _db!.execute('PRAGMA user_version = ${dupVersion + 1}');
+    }
     if (File(await _oldPath).existsSync()) upgrade.value = 0;
   }
 
@@ -112,6 +115,7 @@ class AppDb {
       }
       await _fillLanguages();
       await recountTags();
+      await _d.execute('PRAGMA user_version = 0'); // duplicate keys get refreshed next
     } finally {
       await _d.execute('DETACH DATABASE old');
     }
@@ -122,9 +126,50 @@ class AppDb {
     upgrade.value = null;
   }
 
+  static const int dupVersion = 3;
+
+  /// Re-computes every comic's duplicate key after the rules changed
+  /// (stored with PRAGMA user_version). Runs in slices with progress.
+  Future<void> refreshDupKeys() async {
+    final v = (await _d.rawQuery('PRAGMA user_version')).first.values.first as int;
+    if (v >= dupVersion + 1) return;
+    final total = ((await _d.rawQuery('SELECT MAX(id) AS m FROM articles')).first['m'] as int?) ?? 0;
+    if (total > 0) upgrade.value = 0;
+    const step = 4000;
+    for (var from = 0; from <= total; from += step) {
+      final rows = await _d.rawQuery('SELECT id, title FROM articles WHERE id > ? AND id <= ?', [from, from + step]);
+      final tags = await _tagsForIds([for (final r in rows) r['id'] as int]);
+      final batch = _d.batch();
+      for (final r in rows) {
+        final id = r['id'] as int;
+        batch.rawUpdate('UPDATE articles SET dup = ? WHERE id = ?', [dupKey(r['title'] as String, tags[id] ?? const []), id]);
+      }
+      await batch.commit(noResult: true);
+      upgrade.value = total == 0 ? 1 : ((from + step) / total).clamp(0, 1).toDouble();
+    }
+    await _d.execute('PRAGMA user_version = ${dupVersion + 1}');
+    upgrade.value = null;
+  }
+
   Future<void> _fillLanguages() => _d.execute(
       "UPDATE articles SET lang = COALESCE((SELECT tn.name FROM article_tags at JOIN tag_names tn ON tn.id = at.tid "
       "WHERE at.aid = articles.id AND tn.ns = 'language' AND tn.name NOT IN ('translated', 'rewrite') LIMIT 1), '')");
+
+  // Tags given to comics since the last recount.
+  final Set<int> _touched = {};
+
+  /// Refreshes the counts of tags given out since last time (cheap, after
+  /// each indexing run).
+  Future<void> recountTouched() async {
+    if (_touched.isEmpty) return;
+    final ids = _touched.toList();
+    _touched.clear();
+    for (var i = 0; i < ids.length; i += 500) {
+      final chunk = ids.sublist(i, i + 500 > ids.length ? ids.length : i + 500);
+      await _d.execute('UPDATE tag_names SET cnt = (SELECT COUNT(*) FROM article_tags WHERE tid = tag_names.id) '
+          'WHERE id IN (${chunk.join(',')})');
+    }
+  }
 
   /// Refreshes how many comics have each tag (for autocomplete).
   Future<void> recountTags() => _d.execute(
@@ -140,12 +185,16 @@ class AppDb {
   Future<int> _tid(DatabaseExecutor txn, Tag t) async {
     final k = '${t.ns}\u0000${t.name}';
     final have = _tids[k];
-    if (have != null) return have;
+    if (have != null) {
+      _touched.add(have);
+      return have;
+    }
     await txn.rawInsert('INSERT OR IGNORE INTO tag_names(ns, name) VALUES(?, ?)', [t.ns, t.name]);
     final id = (await txn.rawQuery('SELECT id FROM tag_names WHERE ns = ? AND name = ?', [t.ns, t.name]))
         .first['id'] as int;
     if (_tids.length > 50000) _tids.clear();
     _tids[k] = id;
+    _touched.add(id);
     return id;
   }
 
@@ -394,7 +443,8 @@ class AppDb {
       // Hide a comic when a newer copy of it (same duplicate key) is on one
       // of the sites being searched.
       sql = "($sql) AND NOT (a.dup <> '' AND EXISTS (SELECT 1 FROM articles b WHERE b.dup = a.dup "
-          'AND b.added > a.added AND b.source_id IN (${List.filled(sources.length, '?').join(',')})'
+          'AND (b.added > a.added OR (b.added = a.added AND b.id > a.id)) '
+          'AND b.source_id IN (${List.filled(sources.length, '?').join(',')})'
           '${upTo != null ? ' AND b.id <= ?' : ''}))';
       args.addAll(sources.keys);
       if (upTo != null) args.add(upTo);
@@ -429,7 +479,8 @@ class AppDb {
       }
       rows.shuffle();
     } else {
-      final order = sort == 'title' ? 'a.title_lc ASC' : 'a.added DESC';
+      // The id breaks ties, so paging never shows a comic twice or skips one.
+      final order = sort == 'title' ? 'a.title_lc ASC, a.id ASC' : 'a.added DESC, a.id DESC';
       // "+" stops SQLite from picking the site index here: walking the
       // sort-order index and stopping after one page is far faster than
       // sorting every comic of the site.
@@ -441,6 +492,19 @@ class AppDb {
     }
     final ids = [for (final r in rows) r['id'] as int];
     final tags = await _tagsForIds(ids);
+    return [for (final r in rows) _row(r).withTags(tags[r['id'] as int] ?? const [])];
+  }
+
+  /// Comics whose title (as in [dupTitle]) is [title], in any language,
+  /// by any artist: through the duplicate-key index.
+  Future<List<Article>> sameTitle(String title, {required Map<String, String> sources, int limit = 200}) async {
+    if (sources.isEmpty) return const [];
+    final rows = await _d.rawQuery(
+      'SELECT a.* FROM articles a WHERE a.dup >= ? AND a.dup < ? '
+      'AND +a.source_id IN (${List.filled(sources.length, '?').join(',')}) LIMIT ?',
+      ['$title|', '$title}', ...sources.keys, limit],
+    );
+    final tags = await _tagsForIds([for (final r in rows) r['id'] as int]);
     return [for (final r in rows) _row(r).withTags(tags[r['id'] as int] ?? const [])];
   }
 
@@ -501,7 +565,7 @@ class AppDb {
 /// the title without bracketed extras ("[Artist] Title (Parody) [English]"
 /// → "title") plus the language. Empty when the title is too short to tell.
 String dupKey(String title, List<Tag> tags) {
-  final core = coreTitle(title);
+  final core = dupTitle(title);
   if (core.replaceAll(' ', '').length < 4) return '';
   var lang = '';
   for (final t in tags) {
@@ -510,8 +574,32 @@ String dupKey(String title, List<Tag> tags) {
       break;
     }
   }
-  // The artist, when known, keeps different comics with the same plain
-  // title ("Summer Vacation") apart.
+  // The artist and the parody, when known, keep different comics with the
+  // same plain title apart ("Request Itadaita Mono desu (X-Men)" and
+  // "(Dragon Quest XI)" are different comics by the same artist).
   final artists = [for (final t in tags) if (t.ns == 'artist') t.name]..sort();
-  return '$core|$lang|${artists.isEmpty ? '' : artists.first}';
+  final series = [for (final t in tags) if (t.ns == 'series' && t.name != 'original') t.name]..sort();
+  return '$core|$lang|${artists.isEmpty ? '' : artists.first}|${series.isEmpty ? '' : series.first}';
+}
+
+/// The part of a title that names the comic, for spotting duplicates:
+/// without [artist], [language], [translator], (event), (parody) or
+/// (Ongoing) notes, but keeping everything else, including the part after
+/// a " | " ("Per Request - Nami" and "- Nico Robin" stay different).
+String dupTitle(String title) {
+  var t = title;
+  for (final re in [
+    RegExp(r'\[[^\]]*\]'),
+    RegExp(r'\{[^}]*\}'),
+    RegExp(r'【[^】]*】'),
+    RegExp(r'\([^)]*\)'),
+    RegExp(r'（[^）]*）'),
+  ]) {
+    t = t.replaceAll(re, ' ');
+  }
+  return t
+      .toLowerCase()
+      .replaceAll(RegExp(r'[^\p{L}\p{N}]+', unicode: true), ' ')
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
 }

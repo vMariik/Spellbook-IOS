@@ -14,6 +14,7 @@ import 'luscious.dart';
 import 'mangadex.dart';
 import 'multporn.dart';
 import 'nhentai.dart';
+import 'hitomi.dart';
 import 'eightmuses.dart';
 
 /// Everything the app needs from one site.
@@ -39,10 +40,18 @@ abstract class SiteEngine {
   bool get needsDetail => true;
 
   /// How many list pages the background index walks at most.
-  int get maxListPages => 5000;
+  int get maxListPages => 1000000;
 
   /// Whether the site's own search can be used ("Search on web").
   bool get canWebSearch => false;
+
+  /// Checking for new comics. Sites whose list is newest-first stop after a
+  /// few pages of comics already indexed; a site can instead list exactly
+  /// what changed since [since] (8muses, from its sitemap) by overriding
+  /// this and returning true from [updateListsChanges].
+  Future<ListResult> updatePage(String? url, int page, DateTime since) => listPage(url, page);
+
+  bool get updateListsChanges => false;
 
   /// One page of the site's own search results for an app query. [url] is
   /// the previous result's `nextUrl` (null for the first page).
@@ -83,6 +92,7 @@ SiteEngine createEngine(SourceConfig s) => switch (s.engine) {
       'imhentai' => ImhentaiEngine(s),
       'multporn' => MultPornEngine(s),
       'nhentai' => NhentaiEngine(s),
+      'hitomi' => HitomiEngine(s),
       'eightmuses' => EightMusesEngine(s),
       _ => GenericEngine(s),
     };

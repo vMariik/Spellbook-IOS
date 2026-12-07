@@ -20,7 +20,7 @@ class Hentai2ReadEngine extends GenericEngine {
   String get base => '$root/';
 
   @override
-  int get maxListPages => 2000;
+  int get maxListPages => 1000000;
 
   String _listUrl(int page) => '$root/hentai-list/all/any/all/last-added/$page/';
 

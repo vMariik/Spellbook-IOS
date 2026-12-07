@@ -38,6 +38,11 @@ Future<void> main() async {
     }
     await indexer.init();
   }
+  try {
+    await db.refreshDupKeys();
+  } catch (_) {
+    db.upgrade.value = null;
+  }
   indexer.resumeAll();
 }
 

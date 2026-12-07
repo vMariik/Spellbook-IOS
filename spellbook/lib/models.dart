@@ -65,6 +65,7 @@ class SourceConfig {
         'imhentai' => 'HentaiFox-family site',
         'multporn' => 'MultPorn',
         'nhentai' => 'nhentai',
+        'hitomi' => 'Hitomi',
         'eightmuses' => '8muses',
         _ => 'Auto-detected',
       };

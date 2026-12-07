@@ -44,7 +44,14 @@ class Indexer extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> refreshCounts(String id) async {
+  final Map<String, DateTime> _counted = {};
+
+  /// Re-reads a site's totals. While indexing ([often]) it's done at most
+  /// every 15 seconds: counting a site with a million comics isn't free.
+  Future<void> refreshCounts(String id, {bool often = false}) async {
+    final last = _counted[id];
+    if (often && last != null && DateTime.now().difference(last).inSeconds < 15) return;
+    _counted[id] = DateTime.now();
     final c = await db.counts(id);
     final st = statusOf(id);
     st.total = c.total;
@@ -59,7 +66,7 @@ class Indexer extends ChangeNotifier {
       }
       final last = (s.profile['lastUpdate'] as num?)?.toInt() ?? 0;
       final stale = DateTime.now().millisecondsSinceEpoch - last > const Duration(hours: 6).inMilliseconds;
-      if (s.profile['listDone'] == true && stale) {
+      if (s.profile['listDone'] == true && (stale || s.profile['update'] != null)) {
         unawaited(update(s));
       } else {
         unawaited(run(s));
@@ -94,7 +101,7 @@ class Indexer extends ChangeNotifier {
       await Future<void>.delayed(const Duration(milliseconds: 200));
     }
     await db.deleteSource(s.id);
-    for (final k in ['listDone', 'nextUrl', 'page', 'paused', 'nextOrder']) {
+    for (final k in ['listDone', 'nextUrl', 'page', 'paused', 'nextOrder', 'update']) {
       s.profile.remove(k);
     }
     store.saveSources();
@@ -117,6 +124,7 @@ class Indexer extends ChangeNotifier {
       ..remove('nextUrl')
       ..remove('page')
       ..remove('nextOrder')
+      ..remove('update')
       ..remove('paused');
     store.saveSources();
     await refreshCounts(s.id);
@@ -160,8 +168,16 @@ class Indexer extends ChangeNotifier {
       if (s.profile['listDone'] != true || update) {
         st.phase = 'listing';
         notifyListeners();
-        String? url = update ? null : s.profile['nextUrl'] as String?;
-        var page = update ? 1 : ((s.profile['page'] as num?)?.toInt() ?? 1);
+        // An update that was interrupted carries on where it stopped, so a
+        // long run of new comics is never skipped.
+        final Map upd = update ? (s.profile['update'] as Map? ?? const {}) : const {};
+        String? url = update ? upd['url'] as String? : s.profile['nextUrl'] as String?;
+        var page = ((update ? upd['page'] : s.profile['page']) as num?)?.toInt() ?? 1;
+        final since = DateTime.fromMillisecondsSinceEpoch(
+            (upd['since'] as num?)?.toInt() ?? (s.profile['lastUpdate'] as num?)?.toInt() ?? 0);
+        if (update && upd.isEmpty) {
+          s.profile['update'] = {'since': since.millisecondsSinceEpoch, 'started': DateTime.now().millisecondsSinceEpoch};
+        }
         var quietPages = 0;
         var emptyPages = 0;
         // New comics get sort values above everything already indexed, in
@@ -172,7 +188,8 @@ class Indexer extends ChangeNotifier {
         final runTop = (!update && resumeAt != null) ? resumeAt : _order + 1000000;
         var seq = 0;
         while (!_stop.contains(s.id) && page <= engine.maxListPages) {
-          final res = await _retry(s.id, () => engine.listPage(url, page));
+          final res = await _retry(
+              s.id, () => update ? engine.updatePage(url, page, since) : engine.listPage(url, page));
           // A page with nothing usable (videos only, say) isn't the end
           // while the site still links a next page.
           if (res.items.isEmpty) {
@@ -196,15 +213,20 @@ class Indexer extends ChangeNotifier {
             order: () => runTop - (seq++),
             detailDone: !engine.needsDetail,
           );
-          await refreshCounts(s.id);
+          statusOf(s.id).total += added;
+          await refreshCounts(s.id, often: true);
           notifyListeners();
-          if (update) {
+          if (update && !engine.updateListsChanges) {
+            // Three pages in a row with nothing new: caught up.
             quietPages = added == 0 ? quietPages + 1 : 0;
-            if (quietPages >= 2) break;
+            if (quietPages >= 3) break;
           }
           page++;
           url = res.nextUrl;
-          if (!update) {
+          if (update) {
+            s.profile['update'] = {...(s.profile['update'] as Map? ?? const {}), 'url': url, 'page': page};
+            store.saveSources(notify: false);
+          } else {
             s.profile['nextUrl'] = url;
             s.profile['page'] = page;
             s.profile['nextOrder'] = runTop - seq;
@@ -215,6 +237,9 @@ class Indexer extends ChangeNotifier {
         }
         if (runTop > _order) _order = runTop;
         if (_stop.contains(s.id)) return;
+        final started = (s.profile['update'] as Map?)?['started'] as num?;
+        s.profile.remove('update');
+        if (started != null) s.profile['lastUpdate'] = started.toInt();
         s.profile['listDone'] = true;
         s.profile.remove('nextOrder');
         s.profile.remove('nextUrl');
@@ -248,16 +273,19 @@ class Indexer extends ChangeNotifier {
               throw SiteException(
                   'The site stopped answering. Tap Update later to continue.');
             }
-            await refreshCounts(s.id);
+            await refreshCounts(s.id, often: true);
             notifyListeners();
             await Future<void>.delayed(const Duration(milliseconds: 400));
           }
         }
       }
-      unawaited(db.recountTags().catchError((_) {}));
+      await refreshCounts(s.id);
+      unawaited(db.recountTouched().catchError((_) {}));
       if (!_stop.contains(s.id)) {
         st.phase = 'done';
-        s.profile['lastUpdate'] = DateTime.now().millisecondsSinceEpoch;
+        // An update records when it began (what came in during it is caught
+        // next time); a first full index records when it finished.
+        if (!update) s.profile['lastUpdate'] = DateTime.now().millisecondsSinceEpoch;
         store.saveSources(notify: false);
       }
     } catch (e) {

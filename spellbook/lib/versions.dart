@@ -67,11 +67,15 @@ final Map<String, (DateTime, List<Article>)> _related = {};
 Future<List<Article>> _relatedSearch(String q) async {
   final have = _related[q];
   if (have != null && DateTime.now().difference(have.$1).inSeconds < 20) return have.$2;
-  final r = await db.search(q, sources: store.enabledSourceNames, limit: 200);
+  final r = q.startsWith(_sameTitle)
+      ? await db.sameTitle(q.substring(_sameTitle.length), sources: store.enabledSourceNames)
+      : await db.search(q, sources: store.enabledSourceNames, limit: 200);
   if (_related.length > 40) _related.clear();
   _related[q] = (DateTime.now(), r);
   return r;
 }
+
+const String _sameTitle = '\u0000same:';
 
 /// Forgets cached related searches (after new comics were saved).
 void forgetRelated() => _related.clear();
@@ -132,8 +136,15 @@ List<String> _queries(Article a, List<Tag> tags) {
     for (final t in clean.where((t) => t.ns == 'artist').take(2)) t.token,
     for (final t in clean.where((t) => t.ns == 'group').take(1)) t.token,
   ];
-  final words = _words(coreTitle(a.title)).toList()..sort((x, y) => y.length.compareTo(x.length));
-  if (words.isNotEmpty) out.add(words.take(2).join(' '));
+  // Same title: found through the duplicate index (fast at any size).
+  final same = dupTitle(a.title);
+  if (same.replaceAll(' ', '').length >= 4) out.add('$_sameTitle$same');
+  // A title-word search reads every comic, so it's only used when the
+  // comic has no artist or group to go by.
+  if (out.length <= 1) {
+    final words = _words(coreTitle(a.title)).toList()..sort((x, y) => y.length.compareTo(x.length));
+    if (words.isNotEmpty) out.add(words.take(2).join(' '));
+  }
   return out;
 }
 

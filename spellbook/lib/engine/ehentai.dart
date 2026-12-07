@@ -28,7 +28,7 @@ class EHentaiEngine extends SiteEngine {
   bool get needsDetail => false;
 
   @override
-  int get maxListPages => 400; // newest ~10,000 galleries; search covers the rest
+  int get maxListPages => 1000000;
 
   @override
   bool get canWebSearch => true;

@@ -22,7 +22,7 @@ class LusciousEngine extends SiteEngine {
   bool get needsDetail => false;
 
   @override
-  int get maxListPages => 400;
+  int get maxListPages => 1000000;
 
   @override
   bool get canWebSearch => true;

@@ -101,6 +101,45 @@ class EightMusesEngine extends SiteEngine {
     return ListResult(found, stack.isEmpty ? null : jsonEncode(stack));
   }
 
+  /// New and changed albums come from the sitemap (each album with its
+  /// last-changed date), so an update doesn't walk the whole tree.
+  @override
+  bool get updateListsChanges => true;
+
+  @override
+  Future<ListResult> updatePage(String? url, int page, DateTime since) async {
+    List<String> todo;
+    if (url == null) {
+      final idx = await fetch('$root/sitemap/index.xml', referer: '$root/');
+      final maps = [
+        for (final m in RegExp(r'<loc>([^<]+)</loc>').allMatches(idx.body))
+          if (RegExp(r'/sitemap/\d+\.xml$').hasMatch(m.group(1)!)) m.group(1)!,
+      ];
+      final cutoff = since.subtract(const Duration(days: 2));
+      final changed = <String>{};
+      for (final map in maps.isEmpty ? ['$root/sitemap/1.xml'] : maps) {
+        final f = await fetch(map, referer: '$root/');
+        changed.addAll(eightMusesChanged(f.body, cutoff));
+      }
+      todo = changed.toList();
+    } else {
+      todo = [for (final p in jsonDecode(url) as List) p.toString()];
+    }
+    final found = <Article>[];
+    var i = 0;
+    for (; i < todo.length && i < 12; i++) {
+      try {
+        final d = await _data(albumUrl(todo[i]));
+        if (((d['pictures'] as List?) ?? const []).isNotEmpty) found.add(eightMusesArticle(d, source.id));
+      } on CloudflareException {
+        rethrow;
+      } catch (_) {}
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+    }
+    final rest = todo.sublist(i);
+    return ListResult(found, rest.isEmpty ? null : jsonEncode(rest));
+  }
+
   @override
   Future<ListResult> webSearch(String query, String? url) async {
     if (url != null) return const ListResult([], null);
@@ -295,4 +334,14 @@ bool eightMusesCollection(String name) {
 String eightMusesArtist(String folder) {
   final n = folder.toLowerCase().replaceAll(RegExp(r'\s+(comics?|comix|collection)$'), '').trim();
   return n.isEmpty ? folder.toLowerCase() : n;
+}
+
+/// Album permalinks in a sitemap changed on or after [cutoff].
+List<String> eightMusesChanged(String xml, DateTime cutoff) {
+  final out = <String>[];
+  for (final m in RegExp(r'<url><loc>[^<]*?/album/([^<]+)</loc>\s*<lastmod>([^<]+)</lastmod>').allMatches(xml)) {
+    final when = DateTime.tryParse(m.group(2)!);
+    if (when != null && !when.isBefore(cutoff)) out.add(Uri.decodeFull(m.group(1)!));
+  }
+  return out;
 }

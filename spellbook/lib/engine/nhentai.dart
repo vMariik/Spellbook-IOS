@@ -26,7 +26,7 @@ class NhentaiEngine extends SiteEngine {
   bool get canWebSearch => true;
 
   @override
-  int get maxListPages => 20000;
+  int get maxListPages => 1000000;
 
   @override
   String siteUrl(Article a) => a.url;
