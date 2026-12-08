@@ -118,7 +118,33 @@ class Indexer extends ChangeNotifier {
   /// Once: spreads out libraries where one site's first index filled the
   /// top of "Latest".
   Future<void> rebalanceIfNeeded() async {
-    if (store.orderVersion < 1) await _rebalanceSoon();
+    if (store.orderVersion < 1) return _rebalanceSoon();
+    // A site whose first index grew below everything (an earlier version,
+    // or one that never got to finish) is spread in now.
+    try {
+      final report = await db.balanceReport();
+      final todo = [
+        for (final MapEntry(key: id, value: (total, below)) in report.entries)
+          if (below > 500 && below > total * 0.1) (id, total),
+      ];
+      // Shows progress, and Home and Search reload when it's done.
+      if (todo.isNotEmpty) db.upgrade.value = 0;
+      var done = 0;
+      for (final (id, total) in todo) {
+        {
+          await db.rebalanceSite(id);
+          db.upgrade.value = ++done / todo.length;
+          for (final s in store.sources.where((s) => s.id == id)) {
+            s.profile.remove('nextOrder');
+            s.profile['balancedAt'] = total;
+          }
+        }
+      }
+      store.saveSources(notify: false);
+      _order = await db.maxOrder();
+    } catch (_) {}
+    db.upgrade.value = null;
+    notifyListeners();
   }
 
   /// Checks every site that's switched on: finished ones look for new
@@ -237,9 +263,9 @@ class Indexer extends ChangeNotifier {
         // Updates put new comics on top. A site's first full index goes
         // below everything, so a big new site doesn't fill the first pages
         // of "Latest"; when it's done, every site is spread in evenly.
-        final runTop = update
+        var runTop = update
             ? _order + 1000000
-            : (resumeAt ?? (await db.minOrder()) - 1000);
+            : (resumeAt ?? await db.belowAll());
         var seq = 0;
         while (!_stop.contains(s.id) && page <= engine.maxListPages) {
           final res = await _retry(
@@ -269,6 +295,19 @@ class Indexer extends ChangeNotifier {
           );
           statusOf(s.id).total += added;
           await refreshCounts(s.id, often: true);
+          // A long first index (Hitomi's runs for days) is spread in as it
+          // grows, each time it's a third bigger, so its comics turn up in
+          // searches across all sites long before it's done.
+          if (!update && added > 0) {
+            final have = statusOf(s.id).total;
+            final at = (s.profile['balancedAt'] as num?)?.toInt() ?? 0;
+            if (have >= 2000 && have >= at * 1.33) {
+              await db.rebalanceSite(s.id);
+              s.profile['balancedAt'] = have;
+              runTop = await db.belowAll();
+              seq = 0;
+            }
+          }
           notifyListeners();
           if (update && !engine.updateListsChanges) {
             // Three pages in a row with nothing new: caught up.

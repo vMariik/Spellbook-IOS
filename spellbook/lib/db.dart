@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
@@ -396,7 +397,16 @@ class AppDb {
     await _d.execute('DROP INDEX IF EXISTS idx_articles_added');
     await _d.execute('DROP INDEX IF EXISTS idx_articles_dup');
     for (final (id, n) in sources) {
-      await _d.transaction((txn) async {
+      await _rankSite(id, n);
+      done += n;
+      upgrade.value = done / total * 0.9;
+    }
+    await _d.execute('CREATE INDEX IF NOT EXISTS idx_articles_added ON articles(added)');
+    await _d.execute('CREATE INDEX IF NOT EXISTS idx_articles_dup ON articles(dup, added)');
+    upgrade.value = null;
+  }
+
+  Future<void> _rankSite(String id, int n) => _d.transaction((txn) async {
         // A numbered list of the site's comics, newest first (rowids are
         // given in insertion order), then one UPDATE from it.
         await txn.execute('DROP TABLE IF EXISTS temp.rank');
@@ -411,12 +421,38 @@ class AppDb {
         );
         await txn.execute('DROP TABLE temp.rank');
       });
-      done += n;
-      upgrade.value = done / total * 0.9;
+
+  /// Spreads one site's comics through "Latest" the way [rebalance] does,
+  /// leaving the other sites alone. Used while a site's first index is
+  /// still growing, so its comics show among the others' instead of all
+  /// waiting below them.
+  Future<void> rebalanceSite(String id) async {
+    final rows = await _d.rawQuery('SELECT COUNT(*) AS n FROM articles WHERE source_id = ?', [id]);
+    final n = (rows.first['n'] as num).toInt();
+    if (n > 0) await _rankSite(id, n);
+  }
+
+  /// Per site: how many comics it has and how many sit below the evenly
+  /// spread range (a first index that hasn't been spread in yet).
+  Future<Map<String, (int total, int below)>> balanceReport() async {
+    final out = <String, (int, int)>{};
+    for (final r in await _d.rawQuery('SELECT source_id, COUNT(*) AS n FROM articles GROUP BY source_id')) {
+      out[r['source_id'] as String] = ((r['n'] as num).toInt(), 0);
     }
-    await _d.execute('CREATE INDEX IF NOT EXISTS idx_articles_added ON articles(added)');
-    await _d.execute('CREATE INDEX IF NOT EXISTS idx_articles_dup ON articles(dup, added)');
-    upgrade.value = null;
+    for (final r in await _d.rawQuery(
+        'SELECT source_id, COUNT(*) AS n FROM articles WHERE added < ? GROUP BY source_id',
+        [balancedTop - 1000000000])) {
+      final id = r['source_id'] as String;
+      out[id] = ((out[id]?.$1 ?? 0), (r['n'] as num).toInt());
+    }
+    return out;
+  }
+
+  /// Where a site's first index starts: below every comic, and below the
+  /// evenly spread range, so [balanceReport] can tell it's waiting.
+  Future<int> belowAll() async {
+    final m = await minOrder();
+    return math.min(m, balancedTop - 1000000000) - 1000;
   }
 
   Future<int> maxOrder() async {
