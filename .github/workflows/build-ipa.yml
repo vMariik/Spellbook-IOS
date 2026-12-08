@@ -41,6 +41,10 @@ jobs:
             echo 'OTHER_LDFLAGS = $(inherited) -ObjC -all_load' >> "$f"
           done
           if [ -f ios/Podfile ]; then sed -i '' "s/^# platform :ios.*/platform :ios, '15.5'/" ios/Podfile; fi
+          if [ -d assets/icon/ios/AppIcon.appiconset ]; then
+            rm -rf ios/Runner/Assets.xcassets/AppIcon.appiconset
+            cp -R assets/icon/ios/AppIcon.appiconset ios/Runner/Assets.xcassets/
+          fi
 
       - name: Get packages
         working-directory: ${{ env.PROJECT_DIR }}

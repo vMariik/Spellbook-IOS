@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import '../indexer.dart';
 import '../store.dart';
 import '../widgets.dart';
+import 'lock_gate.dart';
 import 'sources_screen.dart';
 import '../net_image.dart';
 import '../version.dart';
@@ -165,6 +166,37 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (mounted) showSnack(context, 'Rebuilding the database…');
   }
 
+  Future<void> _toggleLock(bool on) async {
+    if (on) {
+      if (!store.hasLockSequence) {
+        final seq = await recordSigil(context);
+        if (seq == null) return;
+        store.setLockSequence(seq);
+      }
+      store.setLockEnabled(true);
+      if (mounted) showSnack(context, 'Spellbook is sealed');
+    } else {
+      if (!await verifySigil(context)) return;
+      store.setLockEnabled(false);
+    }
+  }
+
+  Future<void> _changeSigil() async {
+    if (!await verifySigil(context) || !mounted) return;
+    final seq = await recordSigil(context);
+    if (seq == null) return;
+    store.setLockSequence(seq);
+    if (mounted) showSnack(context, 'New sigil saved');
+  }
+
+  Future<void> _changeIncantation() async {
+    if (!await verifySigil(context) || !mounted) return;
+    final words = await askNewIncantation(context);
+    if (words == null) return;
+    store.setIncantation(words);
+    if (mounted) showSnack(context, 'New incantation saved');
+  }
+
   Widget _header(String t) => Padding(
         padding: const EdgeInsets.fromLTRB(16, 22, 16, 4),
         child: Text(t,
@@ -305,6 +337,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 store.webtoonPadding, (v) => store.setBool('webtoonPadding', v)),
             _switch(Icons.restore, 'Show move to latest read page message', null,
                 store.recordPrompt, store.setRecordPrompt),
+
+            _header('Sigil Lock'),
+            _switch(Icons.lock_outline, 'Lock Spellbook', 'Trace your sigil when the app opens, or after a minute away',
+                store.lockEnabled, _toggleLock),
+            ListTile(
+              leading: const Icon(Icons.auto_awesome_outlined),
+              title: const Text('Change Sigil'),
+              subtitle: Text(store.hasLockSequence ? 'The points you touch to unlock' : 'Not set yet'),
+              onTap: _changeSigil,
+            ),
+            ListTile(
+              leading: const Icon(Icons.record_voice_over_outlined),
+              title: const Text('Change Incantation'),
+              subtitle: const Text('Typed at the centre gem instead of tracing'),
+              onTap: _changeIncantation,
+            ),
 
             _header('Bookmark'),
             ListTile(

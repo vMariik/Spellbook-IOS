@@ -9,6 +9,7 @@ import 'engine/detect.dart';
 import 'indexer.dart';
 import 'screens/bookmark_screen.dart';
 import 'screens/home_screen.dart';
+import 'screens/lock_gate.dart';
 import 'screens/record_screen.dart';
 import 'screens/search_screen.dart';
 import 'screens/settings_screen.dart';
@@ -101,6 +102,7 @@ class SpellbookApp extends StatelessWidget {
           _ => ThemeMode.dark,
         },
         home: const HomeShell(),
+        builder: (context, child) => LockGate(child: child!),
       ),
     );
   }

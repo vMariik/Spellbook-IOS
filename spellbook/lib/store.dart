@@ -1,5 +1,8 @@
 import 'dart:convert';
 
+import 'dart:math' as math;
+
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -114,6 +117,41 @@ class AppStore extends ChangeNotifier {
   int concurrency = 2;
   List<String> excludedTags = [];
 
+  // Sigil lock. Only salted hashes of the combination and incantation are kept.
+  bool lockEnabled = false;
+  String _lockSalt = '';
+  String _lockSeq = '';
+  String _lockWords = '';
+  bool get hasLockSequence => _lockSeq.isNotEmpty;
+  static const defaultIncantation = 'Luscious';
+
+  String _hash(String kind, String value) =>
+      sha256.convert(utf8.encode('$_lockSalt|$kind|$value')).toString();
+  static String _normWords(String w) => w.trim().toLowerCase();
+
+  bool checkLockSequence(List<int> seq) => _lockSeq.isNotEmpty && _hash('seq', seq.join(',')) == _lockSeq;
+  bool checkIncantation(String words) =>
+      _hash('words', _normWords(words)) ==
+      (_lockWords.isEmpty ? _hash('words', _normWords(defaultIncantation)) : _lockWords);
+
+  void setLockSequence(List<int> seq) {
+    _lockSeq = _hash('seq', seq.join(','));
+    _prefs?.setString('lockSeq', _lockSeq);
+    notifyListeners();
+  }
+
+  void setIncantation(String words) {
+    _lockWords = _hash('words', _normWords(words));
+    _prefs?.setString('lockWords', _lockWords);
+    notifyListeners();
+  }
+
+  void setLockEnabled(bool v) {
+    lockEnabled = v && hasLockSequence;
+    _prefs?.setBool('lockEnabled', lockEnabled);
+    notifyListeners();
+  }
+
   Future<void> load() async {
     final p = await SharedPreferences.getInstance();
     _prefs = p;
@@ -160,6 +198,16 @@ class AppStore extends ChangeNotifier {
     translate = p.getBool('translate') ?? false;
     concurrency = p.getInt('concurrency') ?? 2;
     excludedTags = p.getStringList('excludedTags') ?? [];
+    lockEnabled = p.getBool('lockEnabled') ?? false;
+    _lockSeq = p.getString('lockSeq') ?? '';
+    _lockWords = p.getString('lockWords') ?? '';
+    _lockSalt = p.getString('lockSalt') ?? '';
+    if (_lockSalt.isEmpty) {
+      final r = math.Random.secure();
+      _lockSalt = List.generate(16, (_) => r.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
+      await p.setString('lockSalt', _lockSalt);
+    }
+    if (_lockSeq.isEmpty) lockEnabled = false;
   }
 
   static List<T>? _list<T>(String? raw, T Function(Map<String, dynamic>) f) {
