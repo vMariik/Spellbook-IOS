@@ -552,7 +552,8 @@ class _SigilPainter extends CustomPainter {
     canvas.restore();
   }
 
-  /// The centre amethyst (rendered by tool/render_gem.py), set into the stone
+  /// The centre amethyst (tool/render_gem.py: the lock's cut, surfaced with the
+  /// icon's crystal), set into the stone
   /// with a pulsing glow.
   void _gem(Canvas canvas, Offset c, double r, double glow) {
     final hw = r * 0.12, hh = r * 0.174;
