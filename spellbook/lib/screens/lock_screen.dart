@@ -505,7 +505,7 @@ class _SigilPainter extends CustomPainter {
       }
     }
 
-    // --- Centre gem: the amethyst from the app icon.
+    // --- Centre gem.
     if (showGem) _gem(canvas, c, r, glow);
 
     // --- Touch ripples.
@@ -552,9 +552,10 @@ class _SigilPainter extends CustomPainter {
     canvas.restore();
   }
 
-  /// The amethyst from the app icon, set into the stone with a pulsing glow.
+  /// The centre amethyst (rendered by tool/render_gem.py), set into the stone
+  /// with a pulsing glow.
   void _gem(Canvas canvas, Offset c, double r, double glow) {
-    final hw = r * 0.13, hh = r * 0.1625;
+    final hw = r * 0.12, hh = r * 0.174;
     final top = c - Offset(0, hh), bottom = c + Offset(0, hh);
     final left = c - Offset(hw, 0), right = c + Offset(hw, 0);
     final shape = Path()..addPolygon([top, right, bottom, left], true);
