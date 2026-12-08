@@ -39,11 +39,16 @@ class SigilLock extends StatefulWidget {
 
   /// The painted seal (frame, rune band and stone disc). Loaded once.
   static ui.Image? art;
+  static ui.Image? gem;
   static Future<void> loadArt() async {
-    if (art != null) return;
-    final data = await rootBundle.load('assets/lock/seal.jpg');
-    final codec = await ui.instantiateImageCodec(data.buffer.asUint8List());
-    art = (await codec.getNextFrame()).image;
+    Future<ui.Image> load(String name) async {
+      final data = await rootBundle.load(name);
+      final codec = await ui.instantiateImageCodec(data.buffer.asUint8List());
+      return (await codec.getNextFrame()).image;
+    }
+
+    art ??= await load('assets/lock/seal.jpg');
+    gem ??= await load('assets/lock/gem.png');
   }
 
   @override
@@ -73,7 +78,7 @@ class _SigilLockState extends State<SigilLock> with TickerProviderStateMixin {
     _clock = AnimationController(vsync: this, duration: const Duration(days: 1));
     if (widget.animate) _clock.forward();
     _clock.addListener(_tick);
-    if (SigilLock.art == null) {
+    if (SigilLock.art == null || SigilLock.gem == null) {
       SigilLock.loadArt().then((_) {
         if (mounted) setState(() {});
       });
@@ -118,7 +123,7 @@ class _SigilLockState extends State<SigilLock> with TickerProviderStateMixin {
 
   void _touch(Offset local, Size size) {
     final g = SigilGeometry(size);
-    if ((local - g.center).distance < g.r * 0.2 && widget.showIncantation) {
+    if ((local - g.center).distance < g.r * 0.17 && widget.showIncantation) {
       HapticFeedback.selectionClick();
       _ripples.add(_Ripple(g.center, _t));
       _incantation();
@@ -195,6 +200,7 @@ class _SigilLockState extends State<SigilLock> with TickerProviderStateMixin {
                           error: _error,
                           showGem: widget.showIncantation,
                           art: SigilLock.art,
+                          gem: SigilLock.gem,
                         ),
                       ),
                     ),
@@ -274,9 +280,11 @@ class _SigilPainter extends CustomPainter {
     required this.error,
     required this.showGem,
     this.art,
+    this.gem,
   });
 
   final ui.Image? art;
+  final ui.Image? gem;
 
   final double t;
   final List<int> trail;
@@ -497,8 +505,8 @@ class _SigilPainter extends CustomPainter {
       }
     }
 
-    // --- Centre emblem: the four-bladed silver star and amethyst from the icon.
-    if (showGem) _emblem(canvas, c, r * 0.27, glow);
+    // --- Centre gem: the amethyst from the app icon.
+    if (showGem) _gem(canvas, c, r, glow);
 
     // --- Touch ripples.
     for (final rp in ripples) {
@@ -544,108 +552,37 @@ class _SigilPainter extends CustomPainter {
     canvas.restore();
   }
 
-  /// The silver star with its four rings and the amethyst, as on the app icon.
-  /// [u] is the length of a blade.
-  void _emblem(Canvas canvas, Offset c, double u, double glow) {
-    const light = Color(0xFFF1ECF4), mid = Color(0xFFA8A0B2), dark = Color(0xFF4B4454), deep = Color(0xFF1E1924);
-    Offset at(double ang, double d) => c + Offset(math.cos(ang), math.sin(ang)) * d * u;
-    const up = -math.pi / 2;
-
-    // Light behind it all.
-    canvas.drawCircle(c, u * 1.1, _bloom(const Color(0xFF9B4DFF).withValues(alpha: 0.28 * glow), 0, 26, fill: true));
-    // Shadow so it sits on the stone.
-    canvas.drawCircle(c + Offset(u * 0.04, u * 0.08), u * 0.62,
-        Paint()..color = const Color(0x99000000)..maskFilter = const MaskFilter.blur(BlurStyle.normal, 10));
-
-    // Four rings between the blades.
-    for (var k = 0; k < 4; k++) {
-      final rc = at(up + math.pi / 4 + k * math.pi / 2, 0.5);
-      final rad = u * 0.2, w = u * 0.08;
-      canvas.drawCircle(rc + Offset(w * 0.3, w * 0.5), rad, _stroke(const Color(0xAA000000), w));
+  /// The amethyst from the app icon, set into the stone with a pulsing glow.
+  void _gem(Canvas canvas, Offset c, double r, double glow) {
+    final hw = r * 0.13, hh = r * 0.1625;
+    final top = c - Offset(0, hh), bottom = c + Offset(0, hh);
+    final left = c - Offset(hw, 0), right = c + Offset(hw, 0);
+    final shape = Path()..addPolygon([top, right, bottom, left], true);
+    canvas.drawCircle(c, hh * 2.2, _bloom(const Color(0xFF9B4DFF).withValues(alpha: 0.32 * glow), 0, 26, fill: true));
+    canvas.drawPath(shape.shift(Offset(hw * 0.06, hh * 0.08)),
+        Paint()
+          ..color = const Color(0xAA000000)
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6));
+    final img = gem;
+    if (img != null) {
+      canvas.drawImageRect(img, Rect.fromLTWH(0, 0, img.width.toDouble(), img.height.toDouble()),
+          Rect.fromLTRB(left.dx, top.dy, right.dx, bottom.dy), Paint()..filterQuality = FilterQuality.high);
+      // Light inside the stone breathes with the circle.
+      canvas.save();
+      canvas.clipPath(shape);
       canvas.drawCircle(
-          rc,
-          rad,
+          c,
+          hh,
           Paint()
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = w
-            ..shader = ui.Gradient.linear(rc - Offset(rad, rad), rc + Offset(rad, rad), [light, mid, dark, mid],
-                [0, 0.35, 0.75, 1]));
-      canvas.drawCircle(rc, rad - w * 0.3, _stroke(deep.withValues(alpha: 0.6), 0.8));
-      canvas.drawCircle(rc, rad + w * 0.35, _stroke(light.withValues(alpha: 0.35), 0.6));
+            ..blendMode = BlendMode.plus
+            ..shader = ui.Gradient.radial(c, hh,
+                [const Color(0xFF6A2AA0).withValues(alpha: 0.5 * (glow - 0.6).clamp(0.0, 1.0)), const Color(0x00000000)]));
+      canvas.restore();
+    } else {
+      canvas.drawPath(shape, Paint()..shader = ui.Gradient.linear(top, bottom, [const Color(0xFFC79BFF), const Color(0xFF3A0B80)]));
     }
-
-    // The star: each blade has a lit and a shaded half either side of its ridge.
-    final lightDir = const Offset(-0.6, -0.8);
-    for (var k = 0; k < 4; k++) {
-      final ang = up + k * math.pi / 2;
-      final len = k.isEven ? 1.0 : 0.92;
-      final tip = at(ang, len);
-      for (final side in [-1.0, 1.0]) {
-        final valley = at(ang + side * math.pi / 4, 0.33);
-        final barbOut = at(ang + side * 0.36, 0.6);
-        final barbIn = at(ang + side * 0.15, 0.5);
-        final ctrl = at(ang + side * 0.42, 0.42);
-        final half = Path()
-          ..moveTo(tip.dx, tip.dy)
-          ..quadraticBezierTo(at(ang + side * 0.1, 0.72).dx, at(ang + side * 0.1, 0.72).dy, barbIn.dx, barbIn.dy)
-          ..lineTo(barbOut.dx, barbOut.dy)
-          ..quadraticBezierTo(ctrl.dx, ctrl.dy, valley.dx, valley.dy)
-          ..lineTo(c.dx, c.dy)
-          ..close();
-        // Which way this half faces decides how much light it catches.
-        final normal = Offset(math.cos(ang + side * math.pi / 2), math.sin(ang + side * math.pi / 2));
-        final lit = (normal.dx * lightDir.dx + normal.dy * lightDir.dy + 1) / 2;
-        final near = Color.lerp(dark, light, lit)!, far = Color.lerp(deep, mid, lit)!;
-        canvas.drawPath(half, Paint()..shader = ui.Gradient.linear(c, tip, [near, far, Color.lerp(far, light, 0.3)!], [0, 0.7, 1]));
-        // Brushed-metal streaks.
-        canvas.save();
-        canvas.clipPath(half);
-        final streak = Paint()
-          ..color = (lit > 0.5 ? light : deep).withValues(alpha: 0.18)
-          ..strokeWidth = 0.6;
-        for (var j = 1; j < 9; j++) {
-          final f = j / 9;
-          canvas.drawLine(at(ang + side * 0.5 * f, 0.15), at(ang + side * 0.12 * f, 0.95), streak);
-        }
-        canvas.restore();
-        canvas.drawPath(half, _stroke(deep.withValues(alpha: 0.7), 0.7));
-      }
-      // Bright ridge line along the blade.
-      canvas.drawLine(at(ang, 0.25), tip, _stroke(light.withValues(alpha: 0.75), 0.9));
-    }
-
-    // Silver bezel and the amethyst.
-    final bez = [at(up, 0.44), at(0, 0.36), at(math.pi / 2, 0.44), at(math.pi, 0.36)];
-    final bezPath = Path()..addPolygon(bez, true);
-    canvas.drawPath(bezPath, Paint()..shader = ui.Gradient.linear(bez[3], bez[1], [light, mid, dark], [0, 0.5, 1]));
-    canvas.drawPath(bezPath, _stroke(deep, 0.8));
-    final g = [at(up, 0.37), at(0, 0.3), at(math.pi / 2, 0.37), at(math.pi, 0.3)];
-    final tab = [at(up, 0.14), at(0, 0.115), at(math.pi / 2, 0.14), at(math.pi, 0.115)];
-    final shades = [
-      [const Color(0xFFE6C8FF), const Color(0xFFB06CFF)],
-      [const Color(0xFFA25CFF), const Color(0xFF6A22D6)],
-      [const Color(0xFF5E19C2), const Color(0xFF34097A)],
-      [const Color(0xFF7A33E0), const Color(0xFF4A0FA0)],
-    ];
-    for (var k = 0; k < 4; k++) {
-      final a1 = g[k], a2 = g[(k + 1) % 4], t1 = tab[k], t2 = tab[(k + 1) % 4];
-      final m = Offset.lerp(a1, a2, 0.5)!;
-      canvas.drawPath(Path()..addPolygon([a1, m, t2, t1], true),
-          Paint()..shader = ui.Gradient.linear(a1, t2, shades[k]));
-      canvas.drawPath(Path()..addPolygon([m, a2, t2], true),
-          Paint()..shader = ui.Gradient.linear(a2, t1, [shades[k][1], shades[(k + 1) % 4][0]]));
-      canvas.drawLine(m, t2, _stroke(const Color(0x66F0DCFF), 0.6));
-      canvas.drawLine(a1, t1, _stroke(const Color(0x66F0DCFF), 0.6));
-    }
-    final table = Path()..addPolygon(tab, true);
-    canvas.drawPath(table, Paint()..shader = ui.Gradient.radial(c - Offset(u * 0.03, u * 0.05), u * 0.14,
-        [const Color(0xFFF4E6FF), const Color(0xFFB77CFF), const Color(0xFF7A35E8)], [0, 0.55, 1]));
-    canvas.drawPath(Path()..addPolygon(g, true), _stroke(const Color(0xFFE9D4FF), 0.9));
-    // Inner fire, pulsing, and a glint.
-    canvas.drawCircle(c, u * 0.26, _bloom(const Color(0xFFC08CFF).withValues(alpha: 0.35 * glow), 0, 8, fill: true));
-    final glint = at(up - 0.5, 0.22);
-    canvas.drawCircle(glint, u * 0.03, Paint()..color = Colors.white);
-    canvas.drawCircle(glint, u * 0.04, _bloom(Colors.white.withValues(alpha: 0.7), 0, 4, fill: true));
+    canvas.drawPath(shape, _stroke(const Color(0x99E8D0FF), 0.9));
+    canvas.drawPath(shape, _bloom(const Color(0xFFB57BFF).withValues(alpha: 0.5 * glow), 3, 4));
   }
 
   /// A rune built from a few strokes, different for each [seed].
