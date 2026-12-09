@@ -117,6 +117,7 @@ class AppDb {
         "dup TEXT NOT NULL DEFAULT '', lang TEXT NOT NULL DEFAULT '')");
     await d.execute('CREATE INDEX idx_articles_added ON articles(added)');
     await d.execute('CREATE INDEX idx_articles_source ON articles(source_id, detail)');
+    await d.execute("CREATE INDEX idx_articles_site_added ON articles((source_id || ''), added)");
     await d.execute('CREATE INDEX idx_articles_dup ON articles(dup, added)');
     await d.execute('CREATE INDEX idx_articles_title ON articles(title_lc)');
     await d.execute('CREATE TABLE tag_names('
@@ -396,6 +397,7 @@ class AppDb {
     // it; it's rebuilt once at the end.
     await _d.execute('DROP INDEX IF EXISTS idx_articles_added');
     await _d.execute('DROP INDEX IF EXISTS idx_articles_dup');
+    await _d.execute('DROP INDEX IF EXISTS idx_articles_site_added');
     for (final (id, n) in sources) {
       await _rankSite(id, n);
       done += n;
@@ -403,10 +405,81 @@ class AppDb {
     }
     await _d.execute('CREATE INDEX IF NOT EXISTS idx_articles_added ON articles(added)');
     await _d.execute('CREATE INDEX IF NOT EXISTS idx_articles_dup ON articles(dup, added)');
+    await _d.execute("CREATE INDEX IF NOT EXISTS idx_articles_site_added ON articles((source_id || ''), added)");
+    _siteIndex = true;
     upgrade.value = null;
   }
 
-  Future<void> _rankSite(String id, int n) => _d.transaction((txn) async {
+  /// Whether each site's comics can be walked newest first on their own
+  /// (needed to mix the sites evenly).
+  bool _siteIndex = false;
+
+  /// Builds the per-site order index for libraries from before 2.19.4
+  /// (a minute or so on a phone with a big library), with progress shown.
+  Future<void> ensureSiteIndex() async {
+    final have = await _d.rawQuery(
+        "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_articles_site_added'");
+    if (have.isEmpty) {
+      upgrade.value = 0.5;
+      try {
+        await _d.execute("CREATE INDEX IF NOT EXISTS idx_articles_site_added ON articles((source_id || ''), added)");
+      } finally {
+        upgrade.value = null;
+      }
+    }
+    _siteIndex = true;
+    _even.clear();
+  }
+
+  // Per search: each site's matching comic ids, newest first, as far as
+  // they've been read, and whether the site has no more.
+  final Map<String, Map<String, (List<int>, bool)>> _even = {};
+
+  /// Every site takes turns: the newest match from each site, then the
+  /// next from each, and so on; a site that runs out drops out of the turn.
+  Future<List<int>> _evenIds(String key, SqlWhere where, List<String> sites, int need) async {
+    final lists = _even.putIfAbsent(key, () {
+      if (_even.length > 6) _even.remove(_even.keys.first);
+      return {for (final s in sites) s: (<int>[], false)};
+    });
+    // A site with this many fewer matches than the others shows them all at
+    // the start; read each site in steps, as far as the page needs.
+    Future<void> more(String site, int upTo) async {
+      final (ids, done) = lists[site]!;
+      if (done || ids.length >= upTo) return;
+      final want = math.max(upTo - ids.length, 40);
+      final siteSql = _siteIndex ? "(a.source_id || '') = ?" : '+a.source_id = ?';
+      final rows = await _d.rawQuery(
+        'SELECT a.id FROM articles a WHERE $siteSql AND (${where.sql}) '
+        'ORDER BY a.added DESC, a.id DESC LIMIT ? OFFSET ?',
+        [site, ...where.args, want, ids.length],
+      );
+      ids.addAll(rows.map((r) => r['id'] as int));
+      lists[site] = (ids, rows.length < want);
+    }
+
+    final out = <int>[];
+    var round = 0;
+    while (out.length < need) {
+      var any = false;
+      for (final site in sites) {
+        await more(site, round + 1 + (need - out.length) ~/ sites.length);
+        final (ids, _) = lists[site]!;
+        if (round < ids.length) {
+          out.add(ids[round]);
+          any = true;
+          if (out.length >= need) break;
+        }
+      }
+      if (!any) break;
+      round++;
+    }
+    return out;
+  }
+
+  Future<void> _rankSite(String id, int n) {
+    _even.clear();
+    return _d.transaction((txn) async {
         // A numbered list of the site's comics, newest first (rowids are
         // given in insertion order), then one UPDATE from it.
         await txn.execute('DROP TABLE IF EXISTS temp.rank');
@@ -421,6 +494,7 @@ class AppDb {
         );
         await txn.execute('DROP TABLE temp.rank');
       });
+  }
 
   /// Spreads one site's comics through "Latest" the way [rebalance] does,
   /// leaving the other sites alone. Used while a site's first index is
@@ -515,12 +589,15 @@ class AppDb {
         await txn.rawDelete('DELETE FROM articles WHERE source_id = ?', [sourceId]);
       });
 
-  Future<void> clearAll() => _d.transaction((txn) async {
+  Future<void> clearAll() {
+    _even.clear();
+    return _d.transaction((txn) async {
         await txn.rawDelete('DELETE FROM article_tags');
         await txn.rawDelete('DELETE FROM articles');
         await txn.rawDelete('DELETE FROM tag_names');
         _tids.clear();
       });
+  }
 
   Future<List<Tag>> tagsFor(String key) async {
     final rows = await _d.rawQuery(
@@ -633,6 +710,19 @@ class AppDb {
             [...where.args, start, limit - rows.length]));
       }
       rows.shuffle();
+    } else if (sort == 'latest' && sources.length > 1) {
+      final sites = sources.keys.toList()..sort();
+      final key = [query, sites.join(','), excluded.map((t) => '${t.ns}:${t.name}').join(','), dedupe, upTo].join('|');
+      final ids = (await _evenIds(key, where, sites, offset + limit)).skip(offset).toList();
+      final byId = <int, Map<String, Object?>>{};
+      for (var i = 0; i < ids.length; i += 500) {
+        final chunk = ids.sublist(i, math.min(i + 500, ids.length));
+        for (final r in await _d.rawQuery(
+            'SELECT a.* FROM articles a WHERE a.id IN (${List.filled(chunk.length, '?').join(',')})', chunk)) {
+          byId[r['id'] as int] = r;
+        }
+      }
+      rows = [for (final id in ids) if (byId[id] case final r?) r];
     } else {
       // The id breaks ties, so paging never shows a comic twice or skips one.
       final order = sort == 'title' ? 'a.title_lc ASC, a.id ASC' : 'a.added DESC, a.id DESC';

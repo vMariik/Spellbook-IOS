@@ -23,14 +23,19 @@ void main() {
     const all = {'nh': 'nhentai', 'hi': 'hitomi'};
     Future<int> hitomiOnPage() async =>
         (await db.search('female:big_breasts', sources: all, limit: 60)).where((x) => x.sourceId == 'hi').length;
-    expect(await hitomiOnPage(), 0);
+    // Searches across sites take turns between them, so it shows anyway.
+    expect(await hitomiOnPage(), 30);
     final report = await db.balanceReport();
     expect(report['hi'], (300, 300));
     expect(report['nh'], (300, 0));
     await db.rebalanceSite('hi');
-    final page = await hitomiOnPage();
-    expect(page, inInclusiveRange(25, 35));
+    expect(await hitomiOnPage(), 30);
     expect((await db.balanceReport())['hi'], (300, 0));
+    // Turns: one from each site, newest first within each.
+    final mixed = await db.search('', sources: all, limit: 6);
+    expect(mixed.map((x) => x.url), ['https://hi/0', 'https://nh/0', 'https://hi/1', 'https://nh/1', 'https://hi/2', 'https://nh/2']);
+    final next = await db.search('', sources: all, limit: 2, offset: 6);
+    expect(next.map((x) => x.url), ['https://hi/3', 'https://nh/3']);
     // Each site keeps its own order.
     final hi = await db.search('', sources: const {'hi': 'hitomi'}, limit: 3);
     expect(hi.map((x) => x.url), ['https://hi/0', 'https://hi/1', 'https://hi/2']);

@@ -52,6 +52,9 @@ Future<void> main() async {
   } catch (_) {
     db.upgrade.value = null;
   }
+  try {
+    await db.ensureSiteIndex();
+  } catch (_) {}
   await indexer.rebalanceIfNeeded();
   if (store.orderVersion < 2) {
     try {
