@@ -146,6 +146,50 @@
    "comics": 158734,
    "created": "2026-12-07T11:58:11.639550+00:00",
    "recommended": false
+  },
+  {
+   "id": "ehentai-western",
+   "host": "e-hentai.org",
+   "label": "Western comics",
+   "parts": [
+    "ehentai-western.db.gz.000",
+    "ehentai-western.db.gz.001",
+    "ehentai-western.db.gz.002"
+   ],
+   "bytes": 129197772,
+   "comics": 279977,
+   "created": "2026-12-11T04:24:34.127214+00:00",
+   "recommended": true
+  },
+  {
+   "id": "ehentai-cg",
+   "host": "e-hentai.org",
+   "label": "Artist & game CG sets",
+   "parts": [
+    "ehentai-cg.db.gz.000",
+    "ehentai-cg.db.gz.001",
+    "ehentai-cg.db.gz.002"
+   ],
+   "bytes": 132871547,
+   "comics": 292295,
+   "created": "2026-12-11T04:24:34.127214+00:00",
+   "recommended": false
+  },
+  {
+   "id": "ehentai-doujin",
+   "host": "e-hentai.org",
+   "label": "Doujinshi & manga not on other sites",
+   "parts": [
+    "ehentai-doujin.db.gz.000",
+    "ehentai-doujin.db.gz.001",
+    "ehentai-doujin.db.gz.002",
+    "ehentai-doujin.db.gz.003",
+    "ehentai-doujin.db.gz.004"
+   ],
+   "bytes": 196012130,
+   "comics": 398721,
+   "created": "2026-12-11T04:24:34.127214+00:00",
+   "recommended": true
   }
  ]
 }
