@@ -190,6 +190,18 @@
    "comics": 398721,
    "created": "2026-12-11T04:24:34.127214+00:00",
    "recommended": true
+  },
+  {
+   "id": "ratings",
+   "host": "ratings.spellbook",
+   "label": "Ratings",
+   "parts": [
+    "ratings.db.gz.000"
+   ],
+   "bytes": 32123189,
+   "comics": 1357476,
+   "created": "2026-12-11T11:05:19.649609+00:00",
+   "recommended": false
   }
  ]
 }
