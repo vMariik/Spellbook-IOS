@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../engine/engine.dart';
+import '../downloads.dart';
 import '../models.dart';
 import '../net.dart';
 import '../net_image.dart';
@@ -125,7 +126,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
     store.markRead(widget.article, chapter);
     store.recordProgress(widget.article, chapter, startPage, notify: false);
     try {
-      final pages = await engine.pages(chapter);
+      final pages = downloads.pagesFor(widget.article.key, chapter.id) ?? await engine.pages(chapter);
       if (!mounted || chapter.id != _chapter.id) return;
       if (pages.isEmpty) throw SiteException('No pages found in this chapter.');
       final start = math.max(0, math.min(startPage, pages.length - 1));

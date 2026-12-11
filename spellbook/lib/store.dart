@@ -152,6 +152,72 @@ class AppStore extends ChangeNotifier {
     notifyListeners();
   }
 
+  // --- Follows ---------------------------------------------------------------
+
+  /// Artists, groups and series whose new comics show on Home.
+  final List<Tag> follows = [];
+  bool isFollowed(Tag t) => follows.any((f) => f.ns == t.ns && f.name == t.name);
+  void toggleFollow(Tag t) {
+    if (isFollowed(t)) {
+      follows.removeWhere((f) => f.ns == t.ns && f.name == t.name);
+    } else {
+      follows.add(Tag(t.ns, t.name));
+    }
+    _prefs?.setStringList('follows', [for (final f in follows) '${f.ns}:${f.name}']);
+    notifyListeners();
+  }
+
+  // --- Backup ----------------------------------------------------------------
+
+  /// Everything saved on the phone (bookmarks, history, sites, settings,
+  /// the sigil lock and follows) as one JSON document.
+  Future<String> exportBackup(String appVersion) async {
+    final p = _prefs ?? await SharedPreferences.getInstance();
+    final data = <String, Object?>{};
+    for (final k in p.getKeys()) {
+      data[k] = p.get(k);
+    }
+    return const JsonEncoder.withIndent(' ').convert({
+      'spellbookBackup': 1,
+      'version': appVersion,
+      'savedAt': DateTime.now().toIso8601String(),
+      'data': data,
+    });
+  }
+
+  /// Replaces everything with a backup. Returns false if it isn't one.
+  Future<bool> importBackup(String text) async {
+    final Map<String, dynamic> j;
+    try {
+      j = jsonDecode(text) as Map<String, dynamic>;
+    } catch (_) {
+      return false;
+    }
+    final data = j['data'];
+    if (j['spellbookBackup'] == null || data is! Map<String, dynamic>) return false;
+    final p = _prefs ?? await SharedPreferences.getInstance();
+    await p.clear();
+    for (final MapEntry(:key, :value) in data.entries) {
+      switch (value) {
+        case final bool v:
+          await p.setBool(key, v);
+        case final int v:
+          await p.setInt(key, v);
+        case final double v:
+          await p.setDouble(key, v);
+        case final String v:
+          await p.setString(key, v);
+        case final List<dynamic> v:
+          await p.setStringList(key, [for (final e in v) '$e']);
+      }
+    }
+    bookmarks.clear();
+    history.clear();
+    await load();
+    notifyListeners();
+    return true;
+  }
+
   Future<void> load() async {
     final p = await SharedPreferences.getInstance();
     _prefs = p;
@@ -198,6 +264,12 @@ class AppStore extends ChangeNotifier {
     translate = p.getBool('translate') ?? false;
     concurrency = p.getInt('concurrency') ?? 2;
     excludedTags = p.getStringList('excludedTags') ?? [];
+    follows
+      ..clear()
+      ..addAll([
+        for (final f in p.getStringList('follows') ?? const <String>[])
+          if (f.indexOf(':') > 0) Tag(f.substring(0, f.indexOf(':')), f.substring(f.indexOf(':') + 1)),
+      ]);
     lockEnabled = p.getBool('lockEnabled') ?? false;
     _lockSeq = p.getString('lockSeq') ?? '';
     _lockWords = p.getString('lockWords') ?? '';

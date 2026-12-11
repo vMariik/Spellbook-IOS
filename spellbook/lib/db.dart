@@ -64,6 +64,7 @@ class AppDb {
     bool dedupe = false,
     int? upTo,
   }) async {
+    if (isLooseQuery(query)) return (await _looseIds(query, sources, dedupe)).length;
     final where = await _where(query, sources, excluded, dedupe, upTo, forCount: true);
     final sql = where.sql.replaceFirst('a.source_id IN', '+a.source_id IN');
     Future<int> run() async {
@@ -695,6 +696,10 @@ class AppDb {
     bool dedupe = false,
     int? upTo,
   }) async {
+    if (isLooseQuery(query)) {
+      final ids = (await _looseIds(query, sources, dedupe)).skip(offset).take(limit).toList();
+      return _articlesByIds(ids);
+    }
     final where = await _where(query, sources, excluded, dedupe, upTo);
     final List<Map<String, Object?>> rows;
     if (sort == 'random') {
@@ -740,6 +745,8 @@ class AppDb {
     return [for (final r in rows) _row(r).withTags(tags[r['id'] as int] ?? const [])];
   }
 
+  static String coreTitleKey(String t) => t.toLowerCase().replaceAll(RegExp(r'[^a-z0-9\u3040-\u30ff\u4e00-\u9fff]+'), '');
+
   /// Comics whose title (as in [dupTitle]) is [title], in any language,
   /// by any artist: through the duplicate-key index.
   Future<List<Article>> sameTitle(String title, {required Map<String, String> sources, int limit = 200}) async {
@@ -753,6 +760,143 @@ class AppDb {
     return [for (final r in rows) _row(r).withTags(tags[r['id'] as int] ?? const [])];
   }
 
+  /// The newest comics carrying any of [tags] (follows), newest first.
+  Future<List<Article>> withAnyTag(List<Tag> tags, {required Map<String, String> sources, int limit = 30}) async {
+    if (tags.isEmpty || sources.isEmpty) return const [];
+    final cond = List.filled(tags.length, '(ns = ? AND name = ?)').join(' OR ');
+    final tids = [
+      for (final r in await _d.rawQuery('SELECT id FROM tag_names WHERE $cond', [for (final t in tags) ...[t.ns, t.name]]))
+        r['id'] as int
+    ];
+    if (tids.isEmpty) return const [];
+    final rows = await _d.rawQuery(
+      'SELECT a.* FROM articles a WHERE a.id IN (SELECT aid FROM article_tags WHERE tid IN (${tids.join(',')})) '
+      'AND +a.source_id IN (${List.filled(sources.length, '?').join(',')}) '
+      'ORDER BY a.added DESC, a.id DESC LIMIT ?',
+      [...sources.keys, limit * 3],
+    );
+    final seen = <String>{};
+    final keep = [for (final r in rows) if (seen.add(r['dup'] as String? ?? '${r['id']}')) r].take(limit).toList();
+    final t = await _tagsForIds([for (final r in keep) r['id'] as int]);
+    return [for (final r in keep) _row(r).withTags(t[r['id'] as int] ?? const [])];
+  }
+
+  /// Comics most like [a]: same artist or group weigh most, then series and
+  /// characters, then shared tags that aren't too common.
+  Future<List<Article>> similar(Article a, List<Tag> tags, {required Map<String, String> sources, int limit = 24}) async {
+    if (tags.isEmpty || sources.isEmpty) return const [];
+    const weights = {'artist': 6, 'group': 5, 'series': 3, 'character': 3, 'female': 1, 'male': 1, 'mixed': 1, 'tag': 1, 'other': 1};
+    final use = [for (final t in tags) if (weights.containsKey(t.ns)) t];
+    if (use.isEmpty) return const [];
+    final cond = List.filled(use.length, '(ns = ? AND name = ?)').join(' OR ');
+    final cases = <String>[];
+    for (final r in await _d.rawQuery('SELECT id, ns, cnt FROM tag_names WHERE $cond', [for (final t in use) ...[t.ns, t.name]])) {
+      final ns = r['ns'] as String;
+      final cnt = (r['cnt'] as num?)?.toInt() ?? 0;
+      final w = weights[ns]!;
+      // Very common tags say little and would make this slow.
+      if (w == 1 && cnt > 40000) continue;
+      if (cnt > 200000) continue;
+      cases.add('WHEN ${r['id']} THEN $w');
+    }
+    if (cases.isEmpty) return const [];
+    final tids = [for (final c in cases) c.split(' ')[1]];
+    final self = await _d.rawQuery('SELECT id, dup FROM articles WHERE key = ?', [a.key]);
+    final selfId = self.isEmpty ? -1 : self.first['id'] as int;
+    final selfDup = self.isEmpty ? '' : self.first['dup'] as String? ?? '';
+    final rows = await _d.rawQuery(
+      'SELECT a.*, s.score FROM (SELECT aid, SUM(CASE tid ${cases.join(' ')} END) AS score FROM article_tags '
+      'WHERE tid IN (${tids.join(',')}) GROUP BY aid ORDER BY score DESC LIMIT 400) s '
+      'JOIN articles a ON a.id = s.aid '
+      'WHERE a.id != ? AND +a.source_id IN (${List.filled(sources.length, '?').join(',')}) '
+      'ORDER BY s.score DESC, a.added DESC',
+      [selfId, ...sources.keys],
+    );
+    final seen = <String>{selfDup, coreTitleKey(a.title)};
+    final keep = <Map<String, Object?>>[];
+    for (final r in rows) {
+      final dup = r['dup'] as String? ?? '';
+      if (dup.isNotEmpty && !seen.add(dup)) continue;
+      if (!seen.add(coreTitleKey(r['title'] as String? ?? ''))) continue;
+      keep.add(r);
+      if (keep.length >= limit) break;
+    }
+    final t = await _tagsForIds([for (final r in keep) r['id'] as int]);
+    return [for (final r in keep) _row(r).withTags(t[r['id'] as int] ?? const [])];
+  }
+
+  /// Tags whose names appear in [phrase] (any namespace), with their counts:
+  /// for turning a description into a search.
+  Future<List<TagCount>> tagsNamed(List<String> names) async {
+    if (names.isEmpty) return const [];
+    final out = <TagCount>[];
+    for (var i = 0; i < names.length; i += 300) {
+      final chunk = names.sublist(i, math.min(i + 300, names.length));
+      for (final r in await _d.rawQuery(
+          'SELECT ns, name, cnt FROM tag_names WHERE cnt > 0 AND name IN (${List.filled(chunk.length, '?').join(',')})',
+          chunk)) {
+        out.add(TagCount(Tag(r['ns'] as String, r['name'] as String), (r['cnt'] as num).toInt()));
+      }
+    }
+    return out;
+  }
+
+  /// A query of only "~tag" terms: comics matching any of them, best
+  /// matches (most terms) first. Made by Describe search.
+  static bool isLooseQuery(String q) {
+    final terms = q.trim().split(RegExp(r'\s+')).where((t) => t.isNotEmpty).toList();
+    return terms.isNotEmpty && terms.every((t) => t.startsWith('~') && t.contains(':'));
+  }
+
+  final Map<String, List<int>> _loose = {};
+
+  Future<List<int>> _looseIds(String query, Map<String, String> sources, bool dedupe) async {
+    final key = '$query|${sources.keys.join(',')}|$dedupe';
+    final have = _loose[key];
+    if (have != null) return have;
+    final terms = query.trim().split(RegExp(r'\s+')).where((t) => t.isNotEmpty).toList();
+    final cases = <String>[];
+    final tids = <int>[];
+    for (var g = 0; g < terms.length; g++) {
+      final t = terms[g].substring(1);
+      final colon = t.indexOf(':');
+      final ns = t.substring(0, colon);
+      final name = t.substring(colon + 1).replaceAll('_', ' ');
+      final nss = tagNamespacesFor(ns);
+      for (final r in await _d.rawQuery(
+          'SELECT id FROM tag_names WHERE name = ? AND ns IN (${List.filled(nss.length, '?').join(',')})', [name, ...nss])) {
+        tids.add(r['id'] as int);
+        cases.add('WHEN ${r['id']} THEN $g');
+      }
+    }
+    if (tids.isEmpty || sources.isEmpty) return _loose[key] = const [];
+    final rows = await _d.rawQuery(
+      'SELECT a.id, a.dup FROM (SELECT aid, COUNT(DISTINCT CASE tid ${cases.join(' ')} END) AS score '
+      'FROM article_tags WHERE tid IN (${tids.join(',')}) GROUP BY aid ORDER BY score DESC LIMIT 3000) s '
+      'JOIN articles a ON a.id = s.aid WHERE +a.source_id IN (${List.filled(sources.length, '?').join(',')}) '
+      // Huge galleries carry every tag; matching many of them means less there.
+      'ORDER BY s.score - MIN(3.0, (SELECT COUNT(*) FROM article_tags x WHERE x.aid = a.id) / 40.0) DESC, a.added DESC',
+      [...sources.keys],
+    );
+    final seen = <String>{};
+    final ids = [
+      for (final r in rows)
+        if (!dedupe || (r['dup'] as String? ?? '').isEmpty || seen.add(r['dup'] as String)) r['id'] as int
+    ];
+    if (_loose.length > 4) _loose.remove(_loose.keys.first);
+    return _loose[key] = ids;
+  }
+
+  Future<List<Article>> _articlesByIds(List<int> ids) async {
+    if (ids.isEmpty) return const [];
+    final byId = <int, Map<String, Object?>>{};
+    for (final r in await _d.rawQuery('SELECT * FROM articles WHERE id IN (${ids.join(',')})')) {
+      byId[r['id'] as int] = r;
+    }
+    final t = await _tagsForIds(ids);
+    return [for (final id in ids) if (byId[id] case final r?) _row(r).withTags(t[id] ?? const [])];
+  }
+
   /// How many comics match, up to [countCap] (then countCap + 1).
   Future<int> searchCount(
     String query, {
@@ -763,6 +907,10 @@ class AppDb {
     int? after,
     bool exact = false,
   }) async {
+    if (isLooseQuery(query)) {
+      if (after != null) return 0;
+      return (await _looseIds(query, sources, dedupe)).length;
+    }
     final where = await _where(query, sources, excluded, dedupe, upTo, forCount: true, after: after);
     final sql = where.sql.replaceFirst('a.source_id IN', '+a.source_id IN');
     final rows = await _d.rawQuery(

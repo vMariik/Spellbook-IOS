@@ -45,6 +45,11 @@ jobs:
             rm -rf ios/Runner/Assets.xcassets/AppIcon.appiconset
             cp -R assets/icon/ios/AppIcon.appiconset ios/Runner/Assets.xcassets/
           fi
+          # Backups appear in Files → On My iPhone → Spellbook.
+          for k in UIFileSharingEnabled LSSupportsOpeningDocumentsInPlace; do
+            /usr/libexec/PlistBuddy -c "Add :$k bool true" ios/Runner/Info.plist 2>/dev/null || \
+              /usr/libexec/PlistBuddy -c "Set :$k true" ios/Runner/Info.plist
+          done
 
       - name: Get packages
         working-directory: ${{ env.PROJECT_DIR }}

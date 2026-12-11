@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../downloads.dart';
 import '../models.dart';
 import '../store.dart';
 import '../widgets.dart';
@@ -88,6 +89,23 @@ class _BookmarkScreenState extends State<BookmarkScreen> {
     }
   }
 
+  static const _savedGroup = '__downloaded__';
+
+  Future<void> _savedMenu(Article a) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Remove download?'),
+        content: Text('Delete the saved pages of ${a.title} from your phone?'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Remove')),
+        ],
+      ),
+    );
+    if (ok == true) await downloads.remove(a.key);
+  }
+
   Future<void> _itemMenu(Article a) async {
     final choice = await showModalBottomSheet<String>(
       context: context,
@@ -122,14 +140,18 @@ class _BookmarkScreenState extends State<BookmarkScreen> {
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: store,
+      listenable: Listenable.merge([store, downloads]),
       builder: (context, _) {
         final all = store.bookmarks.values.toList()
           ..sort((x, y) => y.addedAt.compareTo(x.addedAt));
-        final items = [
-          for (final b in all)
-            if (_group == null || b.groupId == _group) b.article,
-        ];
+        final saved = downloads.saved.values.toList()..sort((x, y) => y.savedAt.compareTo(x.savedAt));
+        final showSaved = _group == _savedGroup;
+        final items = showSaved
+            ? [for (final c in saved) c.article]
+            : [
+                for (final b in all)
+                  if (_group == null || b.groupId == _group) b.article,
+              ];
         return Scaffold(
           appBar: AppBar(
             title: const Text('Bookmark'),
@@ -157,6 +179,15 @@ class _BookmarkScreenState extends State<BookmarkScreen> {
                         onSelected: (_) => setState(() => _group = null),
                       ),
                     ),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      child: ChoiceChip(
+                        avatar: const Icon(Icons.download_done, size: 18),
+                        label: Text('Downloaded (${saved.length})'),
+                        selected: showSaved,
+                        onSelected: (_) => setState(() => _group = _savedGroup),
+                      ),
+                    ),
                     for (final g in store.groups)
                       Padding(
                         padding: const EdgeInsets.symmetric(horizontal: 4),
@@ -174,14 +205,16 @@ class _BookmarkScreenState extends State<BookmarkScreen> {
               ),
               Expanded(
                 child: items.isEmpty
-                    ? const EmptyMessage(
-                        icon: Icons.bookmark_border,
-                        text: 'Bookmark is empty!\nTap the bookmark button on a comic to add it.',
+                    ? EmptyMessage(
+                        icon: showSaved ? Icons.download_outlined : Icons.bookmark_border,
+                        text: showSaved
+                            ? 'Nothing downloaded yet.\nTap the download button on a comic to read it offline.'
+                            : 'Bookmark is empty!\nTap the bookmark button on a comic to add it.',
                       )
                     : articleView(
                         items: items,
                         mode: store.displayMode,
-                        onLongPress: _itemMenu,
+                        onLongPress: showSaved ? _savedMenu : _itemMenu,
                       ),
               ),
             ],

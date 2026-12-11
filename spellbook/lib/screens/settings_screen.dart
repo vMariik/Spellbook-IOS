@@ -1,4 +1,7 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:flutter/services.dart';
 
 import '../indexer.dart';
@@ -164,6 +167,108 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
     await _refresh();
     if (mounted) showSnack(context, 'Rebuilding the database…');
+  }
+
+  Future<Directory> _backupDir() async => getApplicationDocumentsDirectory();
+
+  Future<void> _backup() async {
+    final text = await store.exportBackup(appVersion);
+    final now = DateTime.now();
+    String two(int n) => n.toString().padLeft(2, '0');
+    final name = 'Spellbook-backup-${now.year}-${two(now.month)}-${two(now.day)}-${two(now.hour)}${two(now.minute)}.json';
+    try {
+      final dir = await _backupDir();
+      await File('${dir.path}/$name').writeAsString(text);
+      if (!mounted) return;
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Backed up'),
+          content: Text('Saved as $name.\n\nFind it in the Files app under On My iPhone → Spellbook. '
+              'Copy it to iCloud Drive or another device to keep it safe.'),
+          actions: [
+            TextButton(
+              onPressed: () {
+                Clipboard.setData(ClipboardData(text: text));
+                Navigator.pop(ctx);
+                showSnack(context, 'Backup copied as text');
+              },
+              child: const Text('Also copy as text'),
+            ),
+            FilledButton(onPressed: () => Navigator.pop(ctx), child: const Text('OK')),
+          ],
+        ),
+      );
+    } catch (e) {
+      Clipboard.setData(ClipboardData(text: text));
+      if (mounted) showSnack(context, "Couldn't save the file, so the backup was copied as text instead.");
+    }
+  }
+
+  Future<void> _restore() async {
+    final files = <File>[];
+    try {
+      final dir = await _backupDir();
+      files.addAll(dir.listSync().whereType<File>().where((f) => f.path.toLowerCase().endsWith('.json')));
+      files.sort((a, b) => b.lastModifiedSync().compareTo(a.lastModifiedSync()));
+    } catch (_) {}
+    if (!mounted) return;
+    final pick = await showModalBottomSheet<String>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          children: [
+            const ListTile(title: Text('Restore from')),
+            for (final f in files)
+              ListTile(
+                leading: const Icon(Icons.description_outlined),
+                title: Text(f.uri.pathSegments.last),
+                onTap: () => Navigator.pop(ctx, f.path),
+              ),
+            if (files.isEmpty)
+              const ListTile(
+                title: Text('No backups found in Files → On My iPhone → Spellbook'),
+                subtitle: Text('Put a backup file there, or copy its text and use Paste below.'),
+              ),
+            ListTile(
+              leading: const Icon(Icons.content_paste),
+              title: const Text('Paste copied backup text'),
+              onTap: () => Navigator.pop(ctx, ''),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (pick == null || !mounted) return;
+    String? text;
+    if (pick.isEmpty) {
+      text = (await Clipboard.getData(Clipboard.kTextPlain))?.text;
+    } else {
+      try {
+        text = await File(pick).readAsString();
+      } catch (_) {}
+    }
+    if (!mounted) return;
+    if (text == null || text.trim().isEmpty) {
+      showSnack(context, 'Nothing to restore.');
+      return;
+    }
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Restore this backup?'),
+        content: const Text('Your current bookmarks, history, sites, follows, settings and sigil are replaced by the backup. '
+            'Your comic library and downloads stay.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Restore')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    final done = await store.importBackup(text);
+    if (mounted) showSnack(context, done ? 'Restored.' : "That isn't a Spellbook backup.");
   }
 
   Future<void> _toggleLock(bool on) async {
@@ -337,6 +442,40 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 store.webtoonPadding, (v) => store.setBool('webtoonPadding', v)),
             _switch(Icons.restore, 'Show move to latest read page message', null,
                 store.recordPrompt, store.setRecordPrompt),
+
+            _header('Following'),
+            if (store.follows.isEmpty)
+              const ListTile(
+                leading: Icon(Icons.notifications_none),
+                title: Text('Not following anyone yet'),
+                subtitle: Text('Tap Follow on a comic\'s artist, group or series'),
+              )
+            else
+              for (final t in store.follows)
+                ListTile(
+                  leading: const Icon(Icons.notifications_active_outlined),
+                  title: Text(t.name),
+                  subtitle: Text(t.ns),
+                  trailing: IconButton(
+                    tooltip: 'Unfollow',
+                    icon: const Icon(Icons.close),
+                    onPressed: () => store.toggleFollow(t),
+                  ),
+                ),
+
+            _header('Backup'),
+            ListTile(
+              leading: const Icon(Icons.save_alt),
+              title: const Text('Back up now'),
+              subtitle: const Text('Bookmarks, history, sites, follows, settings and your sigil, saved to Files'),
+              onTap: _backup,
+            ),
+            ListTile(
+              leading: const Icon(Icons.restore),
+              title: const Text('Restore'),
+              subtitle: const Text('From a backup in Files → On My iPhone → Spellbook, or copied text'),
+              onTap: _restore,
+            ),
 
             _header('Sigil Lock'),
             _switch(Icons.lock_outline, 'Lock Spellbook', 'Trace your sigil when the app opens, or after a minute away',

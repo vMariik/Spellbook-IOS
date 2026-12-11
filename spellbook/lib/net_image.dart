@@ -100,6 +100,11 @@ class ImageFetcher {
     return d;
   }
 
+  /// Finds a page saved for offline reading (set up by Downloads).
+  static File? Function(String url)? pinned;
+
+  static String fileName(String url) => _name(url);
+
   static String _name(String url) {
     // FNV-1a, 64-bit, as hex: stable file names without a crypto package.
     var h = 0xcbf29ce484222325;
@@ -155,6 +160,11 @@ class ImageFetcher {
   }
 
   Future<Uint8List> _get(String url, Map<String, String> headers, void Function(int, int?) progress) async {
+    final saved = pinned?.call(url);
+    if (saved != null && saved.existsSync()) {
+      final bytes = await saved.readAsBytes();
+      if (bytes.isNotEmpty) return bytes;
+    }
     final file = File('${(await _cacheDir()).path}/${_name(url)}');
     if (!file.existsSync() && isHitomiCoverRef(url)) {
       // Hitomi covers are looked up the first time they're shown.
@@ -203,6 +213,9 @@ class ImageFetcher {
       _waiting.removeFirst().complete();
     }
   }
+
+  /// Fetches from the network every time (no cache), for saving pages.
+  Future<Uint8List> fetchFresh(String url, Map<String, String> headers) => _download(url, headers, (_, __) {});
 
   Future<Uint8List> _download(String url, Map<String, String> headers, void Function(int, int?) progress) async {
     final uri = Uri.parse(url);

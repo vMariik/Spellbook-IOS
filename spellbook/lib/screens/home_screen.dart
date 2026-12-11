@@ -34,6 +34,7 @@ class HomeRowData {
 
 class _HomeScreenState extends State<HomeScreen> {
   final Map<String, HomeRowData> _rows = {};
+  List<Article> _followed = const [];
   String _sig = '';
   int _gen = 0;
 
@@ -53,7 +54,8 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   String get _currentSig =>
-      '${store.enabledSources.map((s) => s.id).join(',')}|${store.comicsOnly}|${store.excludedTags.join(' ')}';
+      '${store.enabledSources.map((s) => s.id).join(',')}|${store.comicsOnly}|${store.excludedTags.join(' ')}|'
+      '${store.follows.map((t) => '${t.ns}:${t.name}').join(',')}';
 
   void _onUpgrade() {
     if (db.upgrade.value == null && mounted) _load();
@@ -76,7 +78,17 @@ class _HomeScreenState extends State<HomeScreen> {
         ..clear()
         ..addEntries(sources.map((s) => MapEntry(s.id, HomeRowData(s))));
     });
+    unawaited(_loadFollowed(gen));
     await Future.wait(sources.map((s) => _loadRow(s, gen)));
+  }
+
+  Future<void> _loadFollowed(int gen) async {
+    List<Article> items = const [];
+    try {
+      items = await db.withAnyTag(store.follows,
+          sources: {for (final s in store.enabledSources) s.id: s.name}, limit: 30);
+    } catch (_) {}
+    if (gen == _gen && mounted) setState(() => _followed = items);
   }
 
   bool _keep(Article a) {
@@ -127,6 +139,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   Widget build(BuildContext context) => HomeBody(
+        followed: _followed,
         rows: _rows.values.toList(),
         onRefresh: _load,
         onSeeAll: _seeAll,
@@ -135,8 +148,10 @@ class _HomeScreenState extends State<HomeScreen> {
 
 /// The page itself (separate so it can be previewed with sample data).
 class HomeBody extends StatelessWidget {
-  const HomeBody({super.key, required this.rows, required this.onRefresh, required this.onSeeAll});
+  const HomeBody(
+      {super.key, required this.rows, required this.onRefresh, required this.onSeeAll, this.followed = const []});
   final List<HomeRowData> rows;
+  final List<Article> followed;
   final Future<void> Function() onRefresh;
   final void Function(SourceConfig s) onSeeAll;
 
@@ -208,6 +223,7 @@ class HomeBody extends StatelessWidget {
                     ? const _FeaturedPlaceholder()
                     : _Featured(items: featured, siteName: _siteName),
               ),
+              if (followed.isNotEmpty) SliverToBoxAdapter(child: _FollowedRow(items: followed)),
               for (final r in rows)
                 SliverToBoxAdapter(
                   child: _SiteRow(row: r, onSeeAll: () => onSeeAll(r.source)),
@@ -520,6 +536,62 @@ class _SiteRow extends StatelessWidget {
                         separatorBuilder: (_, __) => const SizedBox(width: 12),
                         itemBuilder: (context, i) => _ComicCard(article: row.items[i]),
                       ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _FollowedRow extends StatelessWidget {
+  const _FollowedRow({required this.items});
+  final List<Article> items;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.only(top: 26),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 0, 8, 10),
+            child: Row(
+              children: [
+                Container(
+                  width: 30,
+                  height: 30,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(9),
+                    color: theme.colorScheme.primaryContainer,
+                  ),
+                  child: Icon(Icons.notifications_active, size: 18, color: theme.colorScheme.onPrimaryContainer),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('New from followed',
+                          style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
+                      Text('${store.follows.length} followed  ·  newest first',
+                          style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          SizedBox(
+            height: 232,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 20),
+              itemCount: items.length,
+              separatorBuilder: (_, __) => const SizedBox(width: 12),
+              itemBuilder: (context, i) => _ComicCard(article: items[i]),
+            ),
           ),
         ],
       ),

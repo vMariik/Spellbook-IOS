@@ -5,6 +5,7 @@ import 'package:sqflite/sqflite.dart';
 
 import 'browser.dart';
 import 'db.dart';
+import 'downloads.dart';
 import 'engine/detect.dart';
 import 'indexer.dart';
 import 'screens/bookmark_screen.dart';
@@ -20,6 +21,9 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   browser.install();
   await store.load();
+  try {
+    await downloads.init();
+  } catch (_) {}
   if (Platform.isAndroid) {
     // Two database threads, so exact result counts run beside searches.
     // ignore: deprecated_member_use

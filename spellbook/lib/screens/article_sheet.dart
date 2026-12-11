@@ -1,7 +1,10 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../db.dart';
+import '../downloads.dart';
 import '../engine/engine.dart';
 import '../indexer.dart';
 import '../models.dart';
@@ -50,6 +53,7 @@ class _ArticleSheetState extends State<_ArticleSheet> {
   String? _error;
   String? _verifyOrigin;
   bool _newestFirst = true;
+  List<Article>? _similar;
 
   Article get a => widget.article;
 
@@ -86,6 +90,12 @@ class _ArticleSheetState extends State<_ArticleSheet> {
       });
       _findLocal();
     } catch (e) {
+      // Saved for offline reading: open from the phone.
+      final offline = downloads.chaptersFor(a.key);
+      if (offline != null) {
+        if (mounted) setState(() => _chapters = offline);
+        return;
+      }
       if (mounted) {
         setState(() {
           _error = friendlyError(e);
@@ -95,7 +105,129 @@ class _ArticleSheetState extends State<_ArticleSheet> {
     }
   }
 
+  Future<void> _downloadTap() async {
+    if (downloads.isBusy(a.key)) return;
+    if (downloads.isSaved(a.key)) {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Remove download?'),
+          content: const Text('The saved pages are deleted from your phone. You can still read it online.'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Remove')),
+          ],
+        ),
+      );
+      if (ok == true) await downloads.remove(a.key);
+    } else {
+      downloads.enqueue(a);
+      if (mounted) showSnack(context, 'Downloading for offline reading…');
+    }
+  }
+
+  Widget _downloadButton() => ListenableBuilder(
+        listenable: downloads,
+        builder: (context, _) {
+          final busy = downloads.isBusy(a.key);
+          final p = downloads.progress[a.key];
+          return IconButton.filledTonal(
+            tooltip: downloads.isSaved(a.key) ? 'Saved offline (tap to remove)' : 'Download',
+            onPressed: _downloadTap,
+            icon: busy
+                ? SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2.4,
+                      value: p == null || p.$2 == 0 ? null : p.$1 / p.$2,
+                    ),
+                  )
+                : Icon(downloads.isSaved(a.key) ? Icons.download_done : Icons.download_outlined),
+          );
+        },
+      );
+
+  Future<void> _loadSimilar() async {
+    try {
+      final sources = {for (final s in store.enabledSources) s.id: s.name};
+      final list = await db.similar(a, _tags, sources: sources);
+      if (mounted) setState(() => _similar = list);
+    } catch (_) {
+      if (mounted) setState(() => _similar = const []);
+    }
+  }
+
+  Widget _followRow(ThemeData theme) {
+    final who = [
+      for (final ns in const ['artist', 'group', 'series'])
+        for (final t in _tags)
+          if (t.ns == ns) t,
+    ].take(5).toList();
+    if (who.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+      child: Wrap(
+        spacing: 6,
+        runSpacing: 6,
+        children: [
+          for (final t in who)
+            FilterChip(
+              avatar: Icon(store.isFollowed(t) ? Icons.notifications_active : Icons.notifications_none, size: 18),
+              label: Text(store.isFollowed(t) ? 'Following ${t.name}' : 'Follow ${t.name}'),
+              selected: store.isFollowed(t),
+              showCheckmark: false,
+              onSelected: (_) => setState(() => store.toggleFollow(t)),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _similarRow(ThemeData theme) {
+    final list = _similar;
+    if (list == null || list.isEmpty) return const SizedBox.shrink();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+          child: Text('More like this', style: theme.textTheme.titleSmall),
+        ),
+        SizedBox(
+          height: 196,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            itemCount: list.length,
+            separatorBuilder: (_, __) => const SizedBox(width: 10),
+            itemBuilder: (context, i) {
+              final x = list[i];
+              return SizedBox(
+                width: 100,
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(8),
+                  onTap: () => openArticle(context, x),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      SizedBox(height: 142, width: 100, child: Thumbnail(article: x, radius: 8)),
+                      const SizedBox(height: 4),
+                      Text(x.title, maxLines: 2, overflow: TextOverflow.ellipsis, style: theme.textTheme.bodySmall),
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+        const SizedBox(height: 8),
+      ],
+    );
+  }
+
   Future<void> _findLocal() async {
+    if (_similar == null) unawaited(_loadSimilar());
     try {
       final v = await localVersions(a, _tags);
       final vols = await localVolumes(a, _tags);
@@ -457,6 +589,7 @@ class _ArticleSheetState extends State<_ArticleSheet> {
                 child: Icon(bookmarked ? Icons.bookmark : Icons.bookmark_border),
               ),
             ),
+            _downloadButton(),
             IconButton.filledTonal(
               tooltip: 'View on site',
               onPressed: _viewOnSite,
@@ -474,6 +607,7 @@ class _ArticleSheetState extends State<_ArticleSheet> {
           ],
         ),
       ),
+      _followRow(theme),
       if (last != null)
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 6, 16, 0),
@@ -574,7 +708,9 @@ class _ArticleSheetState extends State<_ArticleSheet> {
         ));
       }
     }
-    children.add(const SizedBox(height: 32));
+    children.add(const SizedBox(height: 16));
+    children.add(_similarRow(theme));
+    children.add(const SizedBox(height: 24));
 
     return ListView(controller: widget.controller, children: children);
   }
