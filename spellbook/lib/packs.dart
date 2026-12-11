@@ -112,7 +112,50 @@ Future<int> installPacks(SourceConfig s, List<PackInfo> packs,
     }
   }
   await indexer.afterPack(s, oldest ?? DateTime.now());
+  // The new comics get their ratings too.
+  unawaited(updateRatings(force: true));
   return added;
+}
+
+bool _ratingsBusy = false;
+
+/// Downloads gallery ratings (from E-Hentai, matched to every site's copy
+/// by duplicate key) when there are newer ones, for "Top rated" and
+/// "Best match". Quietly does nothing when offline.
+Future<void> updateRatings({bool force = false}) async {
+  if (_ratingsBusy) return;
+  _ratingsBusy = true;
+  final dir = await getDatabasesPath();
+  final gz = File(p.join(dir, 'ratings.download.gz'));
+  final file = File(p.join(dir, 'ratings.pack.db'));
+  try {
+    final all = await availablePacks(refresh: true);
+    final pk = all.where((x) => x.id == 'ratings').firstOrNull;
+    if (pk == null) return;
+    final stamp = pk.created.toIso8601String();
+    if (!force && store.ratingsAt == stamp) return;
+    final sink = gz.openWrite();
+    try {
+      for (final part in pk.parts) {
+        final res = await httpClient
+            .send(http.Request('GET', Uri.parse('$packsBase/$part')))
+            .timeout(const Duration(seconds: 60));
+        if (res.statusCode != 200) return;
+        await sink.addStream(res.stream);
+      }
+    } finally {
+      await sink.close();
+    }
+    await gz.openRead().transform(gzip.decoder).pipe(file.openWrite());
+    await db.importRatings(file.path);
+    store.ratingsAt = stamp;
+  } catch (_) {
+    // Try again next time.
+  } finally {
+    _ratingsBusy = false;
+    if (gz.existsSync()) gz.deleteSync();
+    if (file.existsSync()) file.deleteSync();
+  }
 }
 
 /// Whether a pack was already installed for this site.

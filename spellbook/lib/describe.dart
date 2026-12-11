@@ -91,6 +91,7 @@ class Describer {
         .split(RegExp(r'[^a-z0-9\-]+'))
         .where((w) => w.isNotEmpty)
         .toList();
+    titleWords.clear();
     if (words.isEmpty) return const [];
     // Phrases to look up, longest first, remembering which words they cover.
     final phrases = <(String, int, int)>[];
@@ -187,10 +188,25 @@ class Describer {
         }
       }
     }
+    // Words still unexplained: tags built on them ("spaceship" → "spaceship
+    // sex"), and the word itself in titles.
+    for (var i = 0; i < words.length; i++) {
+      final w = words[i];
+      if (used[i] || _stop.contains(w) || w.length < 3 || _girl.contains(w) || _boy.contains(w)) continue;
+      final more = await db.tagsContaining(_singular(w));
+      for (final t in more) {
+        if (pickedNames.add(t.tag.name)) picked.add(Tag(t.tag.ns == 'female' || t.tag.ns == 'male' ? 'tag' : t.tag.ns, t.tag.name));
+      }
+      titleWords.add(w);
+    }
     return picked;
   }
 
+  /// Words of the last description that matched no tag; searched in titles.
+  final List<String> titleWords = [];
+
   /// The search for a description: comics with any of the tags, those with
   /// the most of them first ("~tag" terms).
-  String looseQuery(List<Tag> tags) => [for (final t in tags) '~${t.token}'].join(' ');
+  String looseQuery(List<Tag> tags) =>
+      [for (final t in tags) '~${t.token}', for (final w in titleWords) '~$w'].join(' ');
 }

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -6,6 +7,7 @@ import 'package:sqflite/sqflite.dart';
 import 'browser.dart';
 import 'db.dart';
 import 'downloads.dart';
+import 'packs.dart';
 import 'engine/detect.dart';
 import 'indexer.dart';
 import 'screens/bookmark_screen.dart';
@@ -59,6 +61,8 @@ Future<void> main() async {
   try {
     await db.ensureSiteIndex();
   } catch (_) {}
+  if (await db.ensureFts(ready: store.ftsReady)) store.ftsReady = true;
+  unawaited(updateRatings());
   await indexer.rebalanceIfNeeded();
   if (store.orderVersion < 2) {
     try {

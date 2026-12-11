@@ -107,7 +107,152 @@ class AppDb {
     }
     await _db!.execute('CREATE INDEX IF NOT EXISTS idx_articles_added ON articles(added)');
     await _db!.execute('CREATE INDEX IF NOT EXISTS idx_articles_dup ON articles(dup, added)');
+    final cols = await _db!.rawQuery('PRAGMA table_info(articles)');
+    if (!cols.any((c) => c['name'] == 'rating')) {
+      await _db!.execute('ALTER TABLE articles ADD COLUMN rating REAL');
+    }
+    await _db!.execute('CREATE INDEX IF NOT EXISTS idx_articles_rating ON articles(rating)');
     if (File(await _oldPath).existsSync()) upgrade.value = 0;
+  }
+
+  // --- Full-text title index (SQLite FTS5) -----------------------------------
+
+  /// Whether title words are looked up in the full-text index (built once,
+  /// then kept up to date by triggers). Until then, titles are scanned.
+  bool fts = false;
+
+  static const _ftsTriggers = [
+    'CREATE TRIGGER IF NOT EXISTS articles_fts_ai AFTER INSERT ON articles BEGIN '
+        'INSERT INTO articles_fts(rowid, title) VALUES (new.id, new.title); END',
+    'CREATE TRIGGER IF NOT EXISTS articles_fts_ad AFTER DELETE ON articles BEGIN '
+        "INSERT INTO articles_fts(articles_fts, rowid, title) VALUES ('delete', old.id, old.title); END",
+    'CREATE TRIGGER IF NOT EXISTS articles_fts_au AFTER UPDATE OF title ON articles BEGIN '
+        "INSERT INTO articles_fts(articles_fts, rowid, title) VALUES ('delete', old.id, old.title); "
+        'INSERT INTO articles_fts(rowid, title) VALUES (new.id, new.title); END',
+  ];
+
+  Future<void> _dropFtsTriggers() async {
+    for (final t in ['articles_fts_ai', 'articles_fts_ad', 'articles_fts_au']) {
+      await _d.execute('DROP TRIGGER IF EXISTS $t');
+    }
+  }
+
+  Future<void> _ftsRebuild() async {
+    await _d.execute("INSERT INTO articles_fts(articles_fts) VALUES ('rebuild')");
+    for (final t in _ftsTriggers) {
+      await _d.execute(t);
+    }
+  }
+
+  /// Builds the title index the first time (a minute or two on a phone with
+  /// a big library, with progress shown). [ready] says a build finished
+  /// before (it's remembered outside the database, in case the app closed
+  /// halfway through one).
+  Future<bool> ensureFts({required bool ready}) async {
+    try {
+      final have = await _d.rawQuery("SELECT 1 FROM sqlite_master WHERE name = 'articles_fts'");
+      if (have.isEmpty) {
+        await _d.execute("CREATE VIRTUAL TABLE articles_fts USING fts5(title, content='articles', "
+            "content_rowid='id', tokenize='unicode61 remove_diacritics 2', prefix='2 3')");
+        ready = false;
+      }
+      if (!ready) {
+        upgrade.value = 0.5;
+        try {
+          await _dropFtsTriggers();
+          await _ftsRebuild();
+        } finally {
+          upgrade.value = null;
+        }
+      }
+      fts = true;
+    } catch (e) {
+      // This phone's SQLite has no FTS5: titles are scanned as before.
+      fts = false;
+    }
+    return fts;
+  }
+
+  /// The words of a title search, as a full-text query: every word, each
+  /// also matching longer words it starts ("drag" finds "dragon").
+  static String ftsMatch(List<String> words) =>
+      [for (final w in words) ftsTerm(w)].join(' ');
+
+  /// One word for the full-text index: words of three letters or more also
+  /// match longer words they start; short ones ("a", "to") only themselves.
+  static String ftsTerm(String w) => '"${w.replaceAll('"', '""')}"${w.length >= 3 ? '*' : ''}';
+
+  /// Words the full-text index can handle: Latin letters and digits. Others
+  /// (Japanese, Chinese…) are matched inside titles as before.
+  static bool ftsWord(String w) => RegExp(r'^[\p{L}\p{N}\-\.]+$', unicode: true).hasMatch(w) &&
+      !RegExp(r'[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]').hasMatch(w);
+
+  // --- Ratings ---------------------------------------------------------------
+
+  /// Copies ratings (by duplicate key, so every site's copy of a gallery
+  /// gets it) from a ratings file into the library.
+  Future<int> importRatings(String path) async {
+    await _d.execute('ATTACH DATABASE ? AS rt', [path]);
+    try {
+      return await _d.rawUpdate(
+          'UPDATE articles SET rating = (SELECT r.rating FROM rt.ratings r WHERE r.dup = articles.dup) '
+          'WHERE dup IN (SELECT dup FROM rt.ratings)');
+    } finally {
+      await _d.execute('DETACH DATABASE rt');
+    }
+  }
+
+  // --- "Did you mean" ----------------------------------------------------------
+
+  /// Close spellings of [word] among title words and tag names, most used
+  /// first. Empty if nothing is close.
+  Future<List<String>> closeWords(String word) async {
+    final w = word.toLowerCase();
+    if (w.length < 3) return const [];
+    final cands = <String, int>{};
+    final pre = w.substring(0, 1);
+    final rows = await _d.rawQuery(
+        'SELECT name, cnt FROM tag_names WHERE name >= ? AND name < ? AND length(name) BETWEEN ? AND ? '
+        'ORDER BY cnt DESC LIMIT 3000',
+        [pre, '$pre\uffff', w.length - 2, w.length + 2]);
+    for (final r in rows) {
+      cands[r['name'] as String] = (r['cnt'] as num).toInt();
+    }
+    if (fts) {
+      try {
+        await _d.execute('CREATE VIRTUAL TABLE IF NOT EXISTS temp.fts_vocab USING fts5vocab(main, articles_fts, row)');
+        for (final r in await _d.rawQuery(
+            'SELECT term, doc FROM temp.fts_vocab WHERE term >= ? AND term < ? AND length(term) BETWEEN ? AND ? '
+            'ORDER BY doc DESC LIMIT 3000',
+            [pre, '$pre\uffff', w.length - 2, w.length + 2])) {
+          final t = r['term'] as String;
+          cands[t] = (cands[t] ?? 0) + (r['doc'] as num).toInt();
+        }
+      } catch (_) {}
+    }
+    final limit = w.length <= 5 ? 1 : 2;
+    final close = [
+      for (final e in cands.entries)
+        if (e.key != w && _distance(w, e.key, limit) <= limit) e
+    ]..sort((a, b) => b.value.compareTo(a.value));
+    return [for (final e in close.take(3)) e.key];
+  }
+
+  static int _distance(String a, String b, int limit) {
+    if ((a.length - b.length).abs() > limit) return limit + 1;
+    var prev = List<int>.generate(b.length + 1, (i) => i);
+    for (var i = 1; i <= a.length; i++) {
+      final cur = List<int>.filled(b.length + 1, 0)..[0] = i;
+      var best = cur[0];
+      for (var j = 1; j <= b.length; j++) {
+        final cost = a.codeUnitAt(i - 1) == b.codeUnitAt(j - 1) ? 0 : 1;
+        cur[j] = math.min(math.min(cur[j - 1] + 1, prev[j] + 1), prev[j - 1] + cost);
+        if (cur[j] < best) best = cur[j];
+      }
+      if (best > limit) return limit + 1;
+      prev = cur;
+    }
+    return prev[b.length];
   }
 
   static Future<void> createSchema(DatabaseExecutor d) async {
@@ -539,6 +684,19 @@ class AppDb {
   /// go above everything already indexed, in the site's order; its tags
   /// replace what an earlier on-phone index saved. Returns how many were new.
   Future<int> importPack(String sourceId, String path) async {
+    if (fts) await _dropFtsTriggers();
+    try {
+      return await _importPack(sourceId, path);
+    } finally {
+      if (fts) {
+        upgrade.value = 0.95;
+        await _ftsRebuild();
+        upgrade.value = null;
+      }
+    }
+  }
+
+  Future<int> _importPack(String sourceId, String path) async {
     final before = (await counts(sourceId)).total;
     // Below everything for now; [rebalance] (run after) spreads it in.
     final bottom = await minOrder();
@@ -661,7 +819,8 @@ class AppDb {
         sources: sources,
         excluded: excluded,
         perRow: (ns, name, exclude) =>
-            forCount ? exclude : (_tagCounts['$ns:$name'] ?? 0) > 5000);
+            forCount ? exclude : (_tagCounts['$ns:$name'] ?? 0) > 5000,
+        ftsWord: fts ? ftsWord : null);
     var sql = w.sql;
     final args = [...w.args];
     if (upTo != null) {
@@ -728,6 +887,50 @@ class AppDb {
         }
       }
       rows = [for (final id in ids) if (byId[id] case final r?) r];
+    } else if (sort == 'best' || sort == 'rated') {
+      // Best match: titles that match the words best (BM25 from the
+      // full-text index), then rating; tag-only matches after those.
+      final words = [
+        for (final t in parseQuery(query))
+          if (t.ns == null && !t.exclude && fts && ftsWord(t.value)) t.value
+      ];
+      if (sort == 'best' && words.isNotEmpty) {
+        // Title matches first, best first (driven from the full-text index),
+        // then comics that only have the words as tags, best rated first.
+        final match = ftsMatch(words);
+        final titled = await _d.rawQuery(
+          'SELECT a.* FROM (SELECT rowid AS rid, bm25(articles_fts) AS r FROM articles_fts WHERE articles_fts MATCH ?) f '
+          'JOIN articles a ON a.id = f.rid WHERE (${where.sql}) '
+          'ORDER BY f.r, a.rating DESC, a.added DESC, a.id DESC LIMIT ? OFFSET ?',
+          [match, ...where.args, limit, offset],
+        );
+        if (titled.length == limit) {
+          rows = titled;
+        } else {
+          var skip = 0;
+          if (titled.isEmpty && offset > 0) {
+            final n = await _d.rawQuery(
+              'SELECT COUNT(*) AS n FROM (SELECT rowid AS rid FROM articles_fts WHERE articles_fts MATCH ?) f '
+              'JOIN articles a ON a.id = f.rid WHERE (${where.sql})',
+              [match, ...where.args],
+            );
+            skip = offset - (n.first['n'] as num).toInt();
+          }
+          final rest = await _d.rawQuery(
+            'SELECT a.* FROM articles a WHERE (${where.sql}) '
+            'AND a.id NOT IN (SELECT rowid FROM articles_fts WHERE articles_fts MATCH ?) '
+            'ORDER BY a.rating DESC, a.added DESC, a.id DESC LIMIT ? OFFSET ?',
+            [...where.args, match, limit - titled.length, math.max(0, skip)],
+          );
+          rows = [...titled, ...rest];
+        }
+      } else {
+        rows = await _d.rawQuery(
+          'SELECT a.* FROM articles a WHERE (${where.sql}) '
+          'ORDER BY a.rating DESC, a.added DESC, a.id DESC LIMIT ? OFFSET ?',
+          [...where.args, limit, offset],
+        );
+      }
     } else {
       // The id breaks ties, so paging never shows a comic twice or skips one.
       final order = sort == 'title' ? 'a.title_lc ASC, a.id ASC' : 'a.added DESC, a.id DESC';
@@ -825,6 +1028,16 @@ class AppDb {
     return [for (final r in keep) _row(r).withTags(t[r['id'] as int] ?? const [])];
   }
 
+  /// The most used tags whose name has [word] as one of its words
+  /// ("slime" → "slime girl").
+  Future<List<TagCount>> tagsContaining(String word, {int limit = 2}) async {
+    final rows = await _d.rawQuery(
+        "SELECT ns, name, cnt FROM tag_names WHERE (name LIKE ? OR name IN (?, ?)) "
+        "AND ns IN ('female','male','tag','mixed','other') AND cnt >= 20 ORDER BY cnt DESC LIMIT ?",
+        ['% $word', '$word girl', '$word boy', limit]);
+    return [for (final r in rows) TagCount(Tag(r['ns'] as String, r['name'] as String), (r['cnt'] as num).toInt())];
+  }
+
   /// Tags whose names appear in [phrase] (any namespace), with their counts:
   /// for turning a description into a search.
   Future<List<TagCount>> tagsNamed(List<String> names) async {
@@ -845,7 +1058,7 @@ class AppDb {
   /// matches (most terms) first. Made by Describe search.
   static bool isLooseQuery(String q) {
     final terms = q.trim().split(RegExp(r'\s+')).where((t) => t.isNotEmpty).toList();
-    return terms.isNotEmpty && terms.every((t) => t.startsWith('~') && t.contains(':'));
+    return terms.isNotEmpty && terms.every((t) => t.startsWith('~') && t.length > 1);
   }
 
   final Map<String, List<int>> _loose = {};
@@ -857,9 +1070,19 @@ class AppDb {
     final terms = query.trim().split(RegExp(r'\s+')).where((t) => t.isNotEmpty).toList();
     final cases = <String>[];
     final tids = <int>[];
+    final titleParts = <String>[];
+    final titleArgs = <Object?>[];
     for (var g = 0; g < terms.length; g++) {
       final t = terms[g].substring(1);
       final colon = t.indexOf(':');
+      if (colon < 0) {
+        // A plain word: comics with it in the title count too.
+        if (fts && ftsWord(t)) {
+          titleParts.add('SELECT rowid AS aid, $g AS g FROM articles_fts WHERE articles_fts MATCH ?');
+          titleArgs.add(ftsMatch([t]));
+        }
+        continue;
+      }
       final ns = t.substring(0, colon);
       final name = t.substring(colon + 1).replaceAll('_', ' ');
       final nss = tagNamespacesFor(ns);
@@ -869,14 +1092,20 @@ class AppDb {
         cases.add('WHEN ${r['id']} THEN $g');
       }
     }
-    if (tids.isEmpty || sources.isEmpty) return _loose[key] = const [];
+    if ((tids.isEmpty && titleParts.isEmpty) || sources.isEmpty) return _loose[key] = const [];
+    final hits = [
+      if (tids.isNotEmpty)
+        'SELECT aid, CASE tid ${cases.join(' ')} END AS g FROM article_tags WHERE tid IN (${tids.join(',')})',
+      ...titleParts,
+    ].join(' UNION ALL ');
     final rows = await _d.rawQuery(
-      'SELECT a.id, a.dup FROM (SELECT aid, COUNT(DISTINCT CASE tid ${cases.join(' ')} END) AS score '
-      'FROM article_tags WHERE tid IN (${tids.join(',')}) GROUP BY aid ORDER BY score DESC LIMIT 3000) s '
+      'SELECT a.id, a.dup FROM (SELECT aid, COUNT(DISTINCT g) AS score FROM ($hits) '
+      'GROUP BY aid ORDER BY score DESC LIMIT 3000) s '
       'JOIN articles a ON a.id = s.aid WHERE +a.source_id IN (${List.filled(sources.length, '?').join(',')}) '
       // Huge galleries carry every tag; matching many of them means less there.
-      'ORDER BY s.score - MIN(3.0, (SELECT COUNT(*) FROM article_tags x WHERE x.aid = a.id) / 40.0) DESC, a.added DESC',
-      [...sources.keys],
+      'ORDER BY s.score - MIN(3.0, (SELECT COUNT(*) FROM article_tags x WHERE x.aid = a.id) / 40.0) DESC, '
+      'a.rating DESC, a.added DESC',
+      [...titleArgs, ...sources.keys],
     );
     final seen = <String>{};
     final ids = [

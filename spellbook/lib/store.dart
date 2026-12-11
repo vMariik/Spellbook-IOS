@@ -152,6 +152,13 @@ class AppStore extends ChangeNotifier {
     notifyListeners();
   }
 
+  // --- Search index state ---------------------------------------------------
+
+  bool get ftsReady => _prefs?.getBool('ftsReady') ?? false;
+  set ftsReady(bool v) => _prefs?.setBool('ftsReady', v);
+  String get ratingsAt => _prefs?.getString('ratingsAt') ?? '';
+  set ratingsAt(String v) => _prefs?.setString('ratingsAt', v);
+
   // --- Follows ---------------------------------------------------------------
 
   /// Artists, groups and series whose new comics show on Home.

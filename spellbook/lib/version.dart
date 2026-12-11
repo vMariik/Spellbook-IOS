@@ -1,3 +1,3 @@
 /// Spellbook's version, shown in Settings. Written from pubspec.yaml at
 /// build time.
-const String appVersion = '2.20.0';
+const String appVersion = '2.21.0';

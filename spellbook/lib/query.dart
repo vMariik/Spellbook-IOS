@@ -86,6 +86,7 @@ SqlWhere buildWhere(
   required Map<String, String> sources,
   List<Tag> excluded = const [],
   bool Function(String ns, String name, bool exclude)? perRow,
+  bool Function(String word)? ftsWord,
 }) {
   if (sources.isEmpty) return const SqlWhere('0', []);
   final parts = <String>[];
@@ -138,6 +139,11 @@ SqlWhere buildWhere(
       args
         ..addAll(tagNamespacesFor(t.ns!))
         ..add(t.value);
+    } else if (ftsWord?.call(t.value) ?? false) {
+      // Title words through the full-text index: whole words or their start.
+      final cond = '(a.id IN (SELECT rowid FROM articles_fts WHERE articles_fts MATCH ?) OR $anyTag)';
+      parts.add(t.exclude ? 'NOT $cond' : cond);
+      args..add('"${t.value.replaceAll('"', '""')}"${t.value.length >= 3 ? '*' : ''}')..add(t.value);
     } else {
       final cond = "(a.title_lc LIKE ? ESCAPE '\\' OR $anyTag)";
       parts.add(t.exclude ? 'NOT $cond' : cond);

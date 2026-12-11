@@ -26,6 +26,28 @@ class _SearchScreenState extends State<SearchScreen> {
 
   final _scroll = ScrollController();
   String _query = '';
+
+  /// Searches with one word spelled closer to the catalog, when a search
+  /// finds nothing.
+  List<String> _didYouMean = const [];
+
+  Future<void> _suggestSpelling(String query, int gen) async {
+    final out = <String>[];
+    final toks = query.trim().split(RegExp(r'\s+'));
+    for (var i = 0; i < toks.length && out.length < 3; i++) {
+      final tok = toks[i];
+      if (tok.startsWith('-') || tok.startsWith('~')) continue;
+      final colon = tok.indexOf(':');
+      final prefix = colon > 0 ? tok.substring(0, colon + 1) : '';
+      final word = tok.substring(prefix.length).replaceAll('_', ' ');
+      for (final c in await db.closeWords(word)) {
+        final fixed = [...toks]..[i] = '$prefix${c.replaceAll(' ', '_')}';
+        out.add(fixed.join(' '));
+        if (out.length >= 3) break;
+      }
+    }
+    if (gen == _generation && mounted) setState(() => _didYouMean = out);
+  }
   final List<Article> _items = [];
   int _total = 0;
   bool _loading = false;
@@ -344,6 +366,11 @@ class _SearchScreenState extends State<SearchScreen> {
         _items.addAll(page.where((a) => !known.contains(a.key)));
         _end = page.length < _pageSize || store.sort == 'random';
       });
+      if (_items.isEmpty && _end && _query.trim().isNotEmpty) {
+        unawaited(_suggestSpelling(_query, gen));
+      } else if (_didYouMean.isNotEmpty) {
+        setState(() => _didYouMean = const []);
+      }
       // Out of local results: ask the sites for their next page.
       if (_end && _webOn && _webHasMore && !_webBusy && store.sort != 'random') {
         final added = await _webFetch(gen, first: false);
@@ -382,11 +409,36 @@ class _SearchScreenState extends State<SearchScreen> {
     } else if (_items.isEmpty && !_loading && _webBusy) {
       body = const Center(child: CircularProgressIndicator());
     } else if (_items.isEmpty && !_loading) {
-      body = EmptyMessage(
-        icon: Icons.sentiment_dissatisfied_outlined,
-        text: indexing.isNotEmpty
-            ? 'Nothing yet. Sites are still being indexed, results appear as it goes.'
-            : 'No search results found :(',
+      body = Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          EmptyMessage(
+            icon: Icons.sentiment_dissatisfied_outlined,
+            text: indexing.isNotEmpty
+                ? 'Nothing yet. Sites are still being indexed, results appear as it goes.'
+                : 'No search results found :(',
+          ),
+          if (_didYouMean.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            Text('Did you mean', style: theme.textTheme.labelLarge),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              alignment: WrapAlignment.center,
+              children: [
+                for (final q in _didYouMean)
+                  ActionChip(
+                    label: Text(q),
+                    onPressed: () {
+                      _query = q;
+                      _run();
+                    },
+                  ),
+              ],
+            ),
+          ],
+        ],
       );
     } else {
       body = Stack(
@@ -515,6 +567,10 @@ class _SearchScreenState extends State<SearchScreen> {
                     itemBuilder: (_) => [
                       CheckedPopupMenuItem(
                           value: 'latest', checked: store.sort == 'latest', child: const Text('Latest')),
+                      CheckedPopupMenuItem(
+                          value: 'best', checked: store.sort == 'best', child: const Text('Best match')),
+                      CheckedPopupMenuItem(
+                          value: 'rated', checked: store.sort == 'rated', child: const Text('Top rated')),
                       CheckedPopupMenuItem(
                           value: 'title', checked: store.sort == 'title', child: const Text('Title A–Z')),
                       CheckedPopupMenuItem(

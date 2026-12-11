@@ -38,6 +38,8 @@ void main() {
     print('catalog keys: ${have.length}');
     // Written as JSON lines (fast); tools/jsonl_to_pack.py makes the pack.
     final sink = File('/home/claude/eh/ehentai.jsonl').openWrite();
+    // Every gallery's rating by duplicate key, for all sites' copies.
+    final ratings = File('/home/claude/eh/ratings.tsv').openWrite();
     var ord = 0;
     final src = await databaseFactoryFfi.openDatabase('/home/claude/eh/eh_stage.db',
         options: OpenDatabaseOptions(readOnly: true));
@@ -59,8 +61,10 @@ void main() {
           if (tag != null) tags.add(tag);
         }
         final title = _unescape(r['title'] as String? ?? '#$gid');
+        final key = dupKey(title, keepReadingLanguage(violetTags(tags), title));
+        final rating = (r['rating'] as num?)?.toDouble() ?? 0;
+        if (rating > 0) ratings.writeln('$key\t$rating');
         if (cat == 'doujinshi' || cat == 'manga') {
-          final key = dupKey(title, keepReadingLanguage(violetTags(tags), title));
           if (have.contains(key)) {
             skipped++;
             continue;
@@ -89,6 +93,7 @@ void main() {
       if ((kept + skipped) % 100000 < 5000) print('kept $kept, skipped $skipped');
     }
     await sink.close();
+    await ratings.close();
     print('DONE: kept $kept, skipped (already in catalog) $skipped');
     await src.close();
   }, timeout: Timeout.none);
