@@ -65,6 +65,13 @@ class _ReaderScreenState extends State<ReaderScreen> {
   PageController _pageCtl = PageController();
   final List<PageController> _oldCtls = [];
   final ScrollController _scrollCtl = ScrollController(keepScrollOffset: false);
+
+  // Scroll view: the list is anchored at [_anchor] (offset 0 is that page's
+  // top). Pages above it grow upward, so when they load and take their real
+  // height, nothing on screen moves.
+  int _anchor = 0;
+  final GlobalKey _centerKey = GlobalKey();
+  final Map<int, BuildContext> _slots = {};
   final Map<String, Future<String>> _resolved = {};
 
   Chapter get _chapter => widget.chapters[_index];
@@ -118,15 +125,16 @@ class _ReaderScreenState extends State<ReaderScreen> {
       _verifyOrigin = null;
       _current = 0;
     });
-    if (engine == null) {
+    final chapter = _chapter;
+    final saved = downloads.pagesFor(widget.article.key, chapter.id);
+    if (engine == null && saved == null) {
       setState(() => _error = 'The site for this comic has been removed.');
       return;
     }
-    final chapter = _chapter;
     store.markRead(widget.article, chapter);
     store.recordProgress(widget.article, chapter, startPage, notify: false);
     try {
-      final pages = downloads.pagesFor(widget.article.key, chapter.id) ?? await engine.pages(chapter);
+      final pages = saved ?? await engine!.pages(chapter);
       if (!mounted || chapter.id != _chapter.id) return;
       if (pages.isEmpty) throw SiteException('No pages found in this chapter.');
       final start = math.max(0, math.min(startPage, pages.length - 1));
@@ -134,11 +142,11 @@ class _ReaderScreenState extends State<ReaderScreen> {
       setState(() {
         _pages = pages;
         _current = start;
+        _anchor = start;
+        _slots.clear();
       });
+      if (_scrollCtl.hasClients) _scrollCtl.jumpTo(0);
       _flashNumber();
-      if (_scrollView && start > 0) {
-        WidgetsBinding.instance.addPostFrameCallback((_) => _jumpScrollTo(start));
-      }
       _precache(start);
     } catch (e) {
       if (mounted) {
@@ -156,12 +164,15 @@ class _ReaderScreenState extends State<ReaderScreen> {
     if (await verifySite(context, origin)) _loadChapter(_current);
   }
 
-  /// Rough jump in scroll view (pages have different heights).
+  /// Jump in scroll view: re-anchor the list at [page].
   void _jumpScrollTo(int page) {
     final pages = _pages;
-    if (pages == null || !_scrollCtl.hasClients || pages.length < 2) return;
-    final max = _scrollCtl.position.maxScrollExtent;
-    _scrollCtl.jumpTo(max * page / (pages.length - 1));
+    if (pages == null) return;
+    setState(() {
+      _anchor = math.max(0, math.min(page, pages.length - 1));
+      _slots.clear();
+    });
+    if (_scrollCtl.hasClients) _scrollCtl.jumpTo(0);
   }
 
   void _precache(int i) {
@@ -188,10 +199,21 @@ class _ReaderScreenState extends State<ReaderScreen> {
   void _onScroll() {
     final pages = _pages;
     if (pages == null || !_scrollCtl.hasClients) return;
-    final max = _scrollCtl.position.maxScrollExtent;
-    if (max <= 0) return;
-    final i = ((_scrollCtl.offset / max) * (pages.length - 1)).round();
-    final page = math.max(0, math.min(i, pages.length - 1));
+    // The page across the upper part of the screen is the current one.
+    final line = MediaQuery.sizeOf(context).height * 0.35;
+    int? found;
+    for (final MapEntry(key: i, value: ctx) in _slots.entries) {
+      if (!ctx.mounted) continue;
+      final box = ctx.findRenderObject();
+      if (box is! RenderBox || !box.attached || !box.hasSize) continue;
+      final top = box.localToGlobal(Offset.zero).dy;
+      if (top <= line && top + box.size.height > line) {
+        found = i;
+        break;
+      }
+    }
+    if (found == null) return;
+    final page = math.max(0, math.min(found, pages.length - 1));
     _flashNumber();
     if (page != _current) {
       setState(() => _current = page);
@@ -472,19 +494,37 @@ class _ReaderScreenState extends State<ReaderScreen> {
     }
     if (pages == null) return const Center(child: CircularProgressIndicator());
     if (_scrollView) {
-      return ListView.builder(
+      final anchor = math.min(_anchor, pages.length - 1);
+      Widget slot(int i) => _Slot(
+            key: ValueKey(i),
+            onMount: (ctx) => _slots[i] = ctx,
+            onUnmount: (ctx) {
+              if (identical(_slots[i], ctx)) _slots.remove(i);
+            },
+            child: Padding(
+              padding: EdgeInsets.only(bottom: store.webtoonPadding ? 10 : 0),
+              child: _page(pages[i], scroll: true),
+            ),
+          );
+      return CustomScrollView(
         controller: _scrollCtl,
+        center: _centerKey,
         physics: _magnifying ? const NeverScrollableScrollPhysics() : null,
-        padding: EdgeInsets.zero,
         // Keep a few pages around the screen built (and measured).
         cacheExtent: 3000,
-        itemCount: pages.length + 1,
-        itemBuilder: (_, i) => i == pages.length
-            ? _endOfChapter()
-            : Padding(
-                padding: EdgeInsets.only(bottom: store.webtoonPadding ? 10 : 0),
-                child: _page(pages[i], scroll: true),
-              ),
+        slivers: [
+          // Pages before the anchor, nearest first, growing upward.
+          SliverList(
+            delegate: SliverChildBuilderDelegate((_, k) => slot(anchor - 1 - k), childCount: anchor),
+          ),
+          SliverList(
+            key: _centerKey,
+            delegate: SliverChildBuilderDelegate(
+              (_, k) => anchor + k == pages.length ? _endOfChapter() : slot(anchor + k),
+              childCount: pages.length - anchor + 1,
+            ),
+          ),
+        ],
       );
     }
     return PageView.builder(
@@ -581,6 +621,33 @@ class _PageImage extends StatefulWidget {
 
   @override
   State<_PageImage> createState() => _PageImageState();
+}
+
+/// Remembers where a page sits in the scroll view, to tell the current page.
+class _Slot extends StatefulWidget {
+  const _Slot({super.key, required this.onMount, required this.onUnmount, required this.child});
+  final void Function(BuildContext) onMount;
+  final void Function(BuildContext) onUnmount;
+  final Widget child;
+  @override
+  State<_Slot> createState() => _SlotState();
+}
+
+class _SlotState extends State<_Slot> {
+  @override
+  void initState() {
+    super.initState();
+    widget.onMount(context);
+  }
+
+  @override
+  void dispose() {
+    widget.onUnmount(context);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }
 
 class _PageImageState extends State<_PageImage> {
