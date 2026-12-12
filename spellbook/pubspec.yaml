@@ -1,7 +1,7 @@
 name: folio_reader
 description: Spellbook, a comic reader that indexes the sites you add, with tag search.
 publish_to: 'none'
-version: 2.21.1+32
+version: 2.21.2+33
 
 environment:
   sdk: ^3.4.0
@@ -22,6 +22,8 @@ dependencies:
   google_mlkit_language_id: ^1.0.3
   vision_ocr:
     path: packages/vision_ocr
+  file_bridge:
+    path: packages/file_bridge
 
 dev_dependencies:
   flutter_test:

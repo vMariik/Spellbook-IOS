@@ -1,0 +1,18 @@
+name: file_bridge
+description: Pick a file from, or save a file to, the iOS Files app (for Spellbook backups).
+version: 0.0.1
+publish_to: 'none'
+
+environment:
+  sdk: ^3.4.0
+  flutter: '>=3.24.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+flutter:
+  plugin:
+    platforms:
+      ios:
+        pluginClass: FileBridgePlugin

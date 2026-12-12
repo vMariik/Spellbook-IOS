@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:file_bridge/file_bridge.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:flutter/services.dart';
 
@@ -178,7 +179,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final name = 'Spellbook-backup-${now.year}-${two(now.month)}-${two(now.day)}-${two(now.hour)}${two(now.minute)}.json';
     try {
       final dir = await _backupDir();
-      await File('${dir.path}/$name').writeAsString(text);
+      final file = File('${dir.path}/$name');
+      await file.writeAsString(text);
       if (!mounted) return;
       await showDialog<void>(
         context: context,
@@ -187,6 +189,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
           content: Text('Saved as $name.\n\nFind it in the Files app under On My iPhone → Spellbook. '
               'Copy it to iCloud Drive or another device to keep it safe.'),
           actions: [
+            TextButton(
+              onPressed: () async {
+                Navigator.pop(ctx);
+                try {
+                  if (await FileBridge.export(file.path) && mounted) showSnack(context, 'Backup saved');
+                } catch (_) {
+                  if (mounted) showSnack(context, "Couldn't open Files");
+                }
+              },
+              child: const Text('Save a copy to…'),
+            ),
             TextButton(
               onPressed: () {
                 Clipboard.setData(ClipboardData(text: text));
@@ -220,6 +233,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
           shrinkWrap: true,
           children: [
             const ListTile(title: Text('Restore from')),
+            ListTile(
+              leading: const Icon(Icons.folder_open),
+              title: const Text('Choose a file…'),
+              subtitle: const Text('Any backup in Files, iCloud Drive or elsewhere'),
+              onTap: () => Navigator.pop(ctx, '__pick__'),
+            ),
             for (final f in files)
               ListTile(
                 leading: const Icon(Icons.description_outlined),
@@ -242,7 +261,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
     if (pick == null || !mounted) return;
     String? text;
-    if (pick.isEmpty) {
+    if (pick == '__pick__') {
+      try {
+        text = await FileBridge.pickText();
+      } catch (_) {
+        if (mounted) showSnack(context, "Couldn't read that file.");
+        return;
+      }
+      if (text == null) return; // cancelled
+    } else if (pick.isEmpty) {
       text = (await Clipboard.getData(Clipboard.kTextPlain))?.text;
     } else {
       try {
@@ -473,7 +500,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ListTile(
               leading: const Icon(Icons.restore),
               title: const Text('Restore'),
-              subtitle: const Text('From a backup in Files → On My iPhone → Spellbook, or copied text'),
+              subtitle: const Text('Choose a backup file from Files or iCloud Drive, or paste copied text'),
               onTap: _restore,
             ),
 
