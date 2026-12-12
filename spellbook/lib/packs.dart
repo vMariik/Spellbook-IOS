@@ -133,7 +133,7 @@ Future<void> updateRatings({bool force = false}) async {
     final pk = all.where((x) => x.id == 'ratings').firstOrNull;
     if (pk == null) return;
     final stamp = pk.created.toIso8601String();
-    if (!force && store.ratingsAt == stamp) return;
+    if (!force && store.ratingsAt == stamp && !await db.needsRatings()) return;
     final sink = gz.openWrite();
     try {
       for (final part in pk.parts) {

@@ -119,6 +119,17 @@ class AppDb {
     }
   }
 
+  /// This install's own library: file size in bytes and number of comics.
+  Future<(int, int)> libraryStats() async {
+    var bytes = 0;
+    for (final ext in ['', '-wal']) {
+      final f = File('${_path!}$ext');
+      if (f.existsSync()) bytes += f.lengthSync();
+    }
+    final n = await _d.rawQuery('SELECT COUNT(*) AS n FROM articles');
+    return (bytes, (n.first['n'] as num).toInt());
+  }
+
   /// Where picked library files are copied before they're checked (same
   /// volume as the library, so the swap is a quick move).
   Future<String> incomingDir() async => getDatabasesPath();
@@ -219,6 +230,13 @@ class AppDb {
             "content_rowid='id', tokenize='unicode61 remove_diacritics 2', prefix='2 3')");
         ready = false;
       }
+      if (ready) {
+        // A library copied in from another install may have no index, or a
+        // half-built one: the newest comic must be in it.
+        final a = await _d.rawQuery('SELECT MAX(id) AS m FROM articles');
+        final f = await _d.rawQuery('SELECT MAX(id) AS m FROM articles_fts_docsize');
+        if (a.first['m'] != f.first['m']) ready = false;
+      }
       if (!ready) {
         upgrade.value = 0.5;
         try {
@@ -251,6 +269,15 @@ class AppDb {
       !RegExp(r'[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]').hasMatch(w);
 
   // --- Ratings ---------------------------------------------------------------
+
+  /// Whether the library has comics but none rated yet (e.g. a library
+  /// copied in from another install).
+  Future<bool> needsRatings() async {
+    final any = await _d.rawQuery('SELECT 1 FROM articles LIMIT 1');
+    if (any.isEmpty) return false;
+    final rated = await _d.rawQuery('SELECT 1 FROM articles WHERE rating IS NOT NULL LIMIT 1');
+    return rated.isEmpty;
+  }
 
   /// Copies ratings (by duplicate key, so every site's copy of a gallery
   /// gets it) from a ratings file into the library.

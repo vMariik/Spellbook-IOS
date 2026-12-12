@@ -300,6 +300,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (mounted) showSnack(context, done ? 'Restored, including your sites. Close and reopen Spellbook to finish.' : "That isn't a Spellbook backup.");
   }
 
+  static String _count(int n) {
+    final str = n.toString();
+    final b = StringBuffer();
+    for (var i = 0; i < str.length; i++) {
+      if (i > 0 && (str.length - i) % 3 == 0) b.write(',');
+      b.write(str[i]);
+    }
+    return b.toString();
+  }
+
   Future<void> _exportLibrary() async {
     try {
       final path = await db.libraryFileForExport();
@@ -310,14 +320,25 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _restoreLibrary() async {
+    final (bytes, comics) = await db.libraryStats();
+    if (!mounted) return;
+    final gb = (bytes / (1 << 30)).toStringAsFixed(bytes > (1 << 30) ? 2 : 3);
     final go = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Restore library'),
-        content: const Text('Pick the Spellbook library file (spellbook_v5.db, the big one). If there\'s a '
-            'spellbook_v5.db-wal file next to it, select it too: it holds the latest changes. It replaces all the '
-            'comics in this library. Bookmarks, history and settings are in your backup, not here.\n\n'
-            'Close the other copy of Spellbook first, and keep about as much free space as the file\'s size.'),
+        content: SingleChildScrollView(
+          child: Text('This app already has a library of ${_count(comics)} comics ($gb GB). It\'s the '
+              'spellbook_v5.db in this app\'s own folder in Files. That one is in use and can\'t be picked '
+              '(iOS keeps the Open button from working on it).\n\n'
+              'To bring in a library from another install or from iCloud Drive, pick its spellbook_v5.db, plus the '
+              'spellbook_v5.db-wal next to it if there is one. It replaces this app\'s comics. Bookmarks, history and '
+              'settings are in your backup, not here.\n\n'
+              'Close the other copy of Spellbook first, and keep about as much free space as the file\'s size.\n\n'
+              'If Open does nothing (this happens inside LiveContainer), copy the files with the Files app '
+              'instead, with both copies of Spellbook closed: put spellbook_v5.db and spellbook_v5.db-wal in '
+              'this app\'s folder in place of its own (delete its spellbook_v5.db-shm), then open Spellbook.'),
+        ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
           FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Choose file…')),
