@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -313,8 +314,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Restore library'),
-        content: const Text('Pick a Spellbook library file (spellbook_v5.db). It replaces all the comics in this '
-            'library. Bookmarks, history and settings are in your backup, not here.\n\n'
+        content: const Text('Pick the Spellbook library file (spellbook_v5.db, the big one). If there\'s a '
+            'spellbook_v5.db-wal file next to it, select it too: it holds the latest changes. It replaces all the '
+            'comics in this library. Bookmarks, history and settings are in your backup, not here.\n\n'
             'Close the other copy of Spellbook first, and keep about as much free space as the file\'s size.'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
@@ -323,22 +325,67 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ),
     );
     if (go != true) return;
-    String? path;
+    final dir = await db.incomingDir();
+    List<String>? picked;
+    var copying = true;
+    if (!mounted) return;
+    // Copying a few GB takes a little while.
+    unawaited(showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => PopScope(
+        canPop: false,
+        child: AlertDialog(
+          content: Row(children: const [
+            SizedBox(width: 24, height: 24, child: CircularProgressIndicator(strokeWidth: 2.6)),
+            SizedBox(width: 16),
+            Expanded(child: Text('Copying the library…')),
+          ]),
+        ),
+      ),
+    ).then((_) => copying = false));
+    void closeProgress() {
+      if (copying && mounted) Navigator.of(context, rootNavigator: true).pop();
+    }
+
     try {
-      path = await FileBridge.pickFile();
-    } catch (_) {
-      if (mounted) showSnack(context, "Couldn't open that file.");
+      picked = await FileBridge.pickFiles(dir);
+    } catch (e) {
+      closeProgress();
+      if (mounted) showSnack(context, "Couldn't copy that file: $e");
       return;
     }
-    if (path == null || !mounted) return;
-    showSnack(context, 'Checking the library…');
+    if (picked == null || picked.isEmpty) {
+      closeProgress();
+      return;
+    }
+    // The library is the big file; a "-wal" file picked with it holds its
+    // last changes and goes alongside.
+    picked.sort((a, b) => File(b).lengthSync().compareTo(File(a).lengthSync()));
+    final path = '$dir/restore_library.db';
+    for (final ext in ['', '-wal', '-shm', '-journal']) {
+      final f = File('$path$ext');
+      if (f.existsSync()) f.deleteSync();
+    }
+    File(picked.first).renameSync(path);
+    for (final other in picked.skip(1)) {
+      if (other.endsWith('-wal.incoming')) {
+        File(other).renameSync('$path-wal');
+      } else {
+        File(other).deleteSync();
+      }
+    }
+    closeProgress();
+    if (!mounted) return;
     final n = await AppDb.libraryComics(path);
     if (!mounted) return;
     if (n == null) {
-      try {
-        File(path).deleteSync();
-      } catch (_) {}
-      showSnack(context, "That isn't a Spellbook library.");
+      for (final ext in ['', '-wal', '-shm']) {
+        try {
+          File('$path$ext').deleteSync();
+        } catch (_) {}
+      }
+      showSnack(context, "That isn't a Spellbook library. Pick the large spellbook_v5.db file.");
       return;
     }
     final ok = await showDialog<bool>(

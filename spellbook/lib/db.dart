@@ -103,7 +103,9 @@ class AppDb {
   static Future<int?> libraryComics(String path) async {
     Database? d;
     try {
-      d = await openDatabase(path, readOnly: true, singleInstance: false);
+      // Opened writable: a library saved in WAL mode can't be opened
+      // read-only without its companion files.
+      d = await openDatabase(path, singleInstance: false);
       final t = await d.rawQuery("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('articles', 'tag_names', 'article_tags')");
       if (t.length < 3) return null;
       final cols = {for (final c in await d.rawQuery('PRAGMA table_info(articles)')) c['name']};
@@ -116,6 +118,10 @@ class AppDb {
       await d?.close();
     }
   }
+
+  /// Where picked library files are copied before they're checked (same
+  /// volume as the library, so the swap is a quick move).
+  Future<String> incomingDir() async => getDatabasesPath();
 
   /// Swaps the library for the file at [path] (moved, not copied), then
   /// reopens it. The caller has checked it with [libraryComics].
@@ -133,11 +139,15 @@ class AppDb {
       final f = File('$target$ext');
       if (f.existsSync()) f.deleteSync();
     }
-    try {
-      await File(path).rename(target);
-    } on FileSystemException {
-      await File(path).copy(target);
-      await File(path).delete();
+    for (final ext in ['', '-wal']) {
+      final from = File('$path$ext');
+      if (!from.existsSync()) continue;
+      try {
+        await from.rename('$target$ext');
+      } on FileSystemException {
+        await from.copy('$target$ext');
+        await from.delete();
+      }
     }
     fts = false;
     await open();
