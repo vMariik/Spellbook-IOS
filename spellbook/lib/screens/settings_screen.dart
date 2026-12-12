@@ -268,7 +268,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
     if (ok != true) return;
     final done = await store.importBackup(text);
-    if (mounted) showSnack(context, done ? 'Restored.' : "That isn't a Spellbook backup.");
+    if (mounted) showSnack(context, done ? 'Restored, including your sites. Close and reopen Spellbook to finish.' : "That isn't a Spellbook backup.");
   }
 
   Future<void> _toggleLock(bool on) async {
