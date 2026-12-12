@@ -33,8 +33,8 @@ public class FileBridgePlugin: NSObject, FlutterPlugin, UIDocumentPickerDelegate
     }
     let picker: UIDocumentPickerViewController
     switch call.method {
-    case "pick":
-      picker = UIDocumentPickerViewController(forOpeningContentTypes: [.json, .plainText, .data], asCopy: true)
+    case "pick", "pickFile":
+      picker = UIDocumentPickerViewController(forOpeningContentTypes: [.json, .plainText, .data, .item], asCopy: true)
     case "export":
       guard let args = call.arguments as? [String: Any], let path = args["path"] as? String else {
         result(FlutterError(code: "bad_args", message: "No file to save", details: nil))
@@ -65,6 +65,11 @@ public class FileBridgePlugin: NSObject, FlutterPlugin, UIDocumentPickerDelegate
     }
     let scoped = url.startAccessingSecurityScopedResource()
     defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+    if mode == "pickFile" {
+      // A copy the app owns (asCopy), for big files: hand back its path.
+      result(url.path)
+      return
+    }
     do {
       let data = try Data(contentsOf: url)
       result(String(data: data, encoding: .utf8))

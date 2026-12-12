@@ -90,6 +90,59 @@ class AppDb {
     }
   }
 
+  // --- Library file (export / replace) ---------------------------------------
+
+  /// The library file, complete (recent changes written in), for copying.
+  Future<String> libraryFileForExport() async {
+    await _d.rawQuery('PRAGMA wal_checkpoint(TRUNCATE)');
+    return _path!;
+  }
+
+  /// Checks that [path] is a Spellbook library. Returns how many comics it
+  /// holds, or null if it isn't one.
+  static Future<int?> libraryComics(String path) async {
+    Database? d;
+    try {
+      d = await openDatabase(path, readOnly: true, singleInstance: false);
+      final t = await d.rawQuery("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('articles', 'tag_names', 'article_tags')");
+      if (t.length < 3) return null;
+      final cols = {for (final c in await d.rawQuery('PRAGMA table_info(articles)')) c['name']};
+      if (!cols.containsAll(['key', 'source_id', 'url', 'title', 'added', 'dup'])) return null;
+      final n = await d.rawQuery('SELECT MAX(id) AS n FROM articles');
+      return (n.first['n'] as num?)?.toInt() ?? 0;
+    } catch (_) {
+      return null;
+    } finally {
+      await d?.close();
+    }
+  }
+
+  /// Swaps the library for the file at [path] (moved, not copied), then
+  /// reopens it. The caller has checked it with [libraryComics].
+  Future<void> replaceLibrary(String path) async {
+    final target = _path!;
+    await _counter?.close();
+    _counter = null;
+    await _db?.close();
+    _db = null;
+    _tids.clear();
+    _tagCounts.clear();
+    _even.clear();
+    _loose.clear();
+    for (final ext in ['', '-wal', '-shm', '-journal']) {
+      final f = File('$target$ext');
+      if (f.existsSync()) f.deleteSync();
+    }
+    try {
+      await File(path).rename(target);
+    } on FileSystemException {
+      await File(path).copy(target);
+      await File(path).delete();
+    }
+    fts = false;
+    await open();
+  }
+
   Future<String> get _oldPath async => p.join(await getDatabasesPath(), 'folio_index.db');
 
   Future<void> open() async {

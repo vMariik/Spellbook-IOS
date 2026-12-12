@@ -6,6 +6,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:flutter/services.dart';
 
 import '../indexer.dart';
+import '../db.dart';
 import '../store.dart';
 import '../widgets.dart';
 import 'lock_gate.dart';
@@ -298,6 +299,85 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (mounted) showSnack(context, done ? 'Restored, including your sites. Close and reopen Spellbook to finish.' : "That isn't a Spellbook backup.");
   }
 
+  Future<void> _exportLibrary() async {
+    try {
+      final path = await db.libraryFileForExport();
+      if (await FileBridge.export(path) && mounted) showSnack(context, 'Library saved');
+    } catch (_) {
+      if (mounted) showSnack(context, "Couldn't save the library.");
+    }
+  }
+
+  Future<void> _restoreLibrary() async {
+    final go = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Restore library'),
+        content: const Text('Pick a Spellbook library file (spellbook_v5.db). It replaces all the comics in this '
+            'library. Bookmarks, history and settings are in your backup, not here.\n\n'
+            'Close the other copy of Spellbook first, and keep about as much free space as the file\'s size.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Choose file…')),
+        ],
+      ),
+    );
+    if (go != true) return;
+    String? path;
+    try {
+      path = await FileBridge.pickFile();
+    } catch (_) {
+      if (mounted) showSnack(context, "Couldn't open that file.");
+      return;
+    }
+    if (path == null || !mounted) return;
+    showSnack(context, 'Checking the library…');
+    final n = await AppDb.libraryComics(path);
+    if (!mounted) return;
+    if (n == null) {
+      try {
+        File(path).deleteSync();
+      } catch (_) {}
+      showSnack(context, "That isn't a Spellbook library.");
+      return;
+    }
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Replace your library?'),
+        content: Text('The chosen library has about $n comics. Your current library is replaced by it.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Replace')),
+        ],
+      ),
+    );
+    if (ok != true) {
+      try {
+        File(path).deleteSync();
+      } catch (_) {}
+      return;
+    }
+    try {
+      await db.replaceLibrary(path);
+      store.ftsReady = false;
+      store.ratingsAt = '';
+    } catch (e) {
+      if (mounted) showSnack(context, "Couldn't restore the library: $e");
+      return;
+    }
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Library restored'),
+        content: const Text('Close Spellbook completely and open it again. It then rebuilds the search index '
+            '(a minute or two) and everything is back.'),
+        actions: [FilledButton(onPressed: () => Navigator.pop(ctx), child: const Text('OK'))],
+      ),
+    );
+  }
+
   Future<void> _toggleLock(bool on) async {
     if (on) {
       if (!store.hasLockSequence) {
@@ -502,6 +582,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
               title: const Text('Restore'),
               subtitle: const Text('Choose a backup file from Files or iCloud Drive, or paste copied text'),
               onTap: _restore,
+            ),
+
+            ListTile(
+              leading: const Icon(Icons.inventory_2_outlined),
+              title: const Text('Export library…'),
+              subtitle: const Text('Save a copy of all your indexed comics (large) to move to another install'),
+              onTap: _exportLibrary,
+            ),
+            ListTile(
+              leading: const Icon(Icons.move_to_inbox_outlined),
+              title: const Text('Restore library…'),
+              subtitle: const Text('Use a library file (spellbook_v5.db) instead of downloading indexes again'),
+              onTap: _restoreLibrary,
             ),
 
             _header('Sigil Lock'),
