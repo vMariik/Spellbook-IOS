@@ -7,10 +7,12 @@ import '../models.dart';
 import '../net.dart';
 import '../query.dart';
 import 'heuristics.dart';
+import 'e621.dart';
 import 'ehentai.dart';
 import 'hentai2read.dart';
 import 'imhentai.dart';
 import 'luscious.dart';
+import 'manhwa18.dart';
 import 'mangadex.dart';
 import 'multporn.dart';
 import 'nhentai.dart';
@@ -94,6 +96,8 @@ SiteEngine createEngine(SourceConfig s) => switch (s.engine) {
       'nhentai' => NhentaiEngine(s),
       'hitomi' => HitomiEngine(s),
       'eightmuses' => EightMusesEngine(s),
+      'manhwa18' => Manhwa18Engine(s),
+      'e621' => E621Engine(s),
       _ => GenericEngine(s),
     };
 

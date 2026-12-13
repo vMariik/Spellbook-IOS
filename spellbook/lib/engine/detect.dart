@@ -3,7 +3,9 @@ import 'package:html/dom.dart';
 import '../models.dart';
 import '../net.dart';
 import '../store.dart';
+import 'e621.dart';
 import 'engine.dart';
+import 'manhwa18.dart';
 import 'heuristics.dart';
 import 'imhentai.dart';
 
@@ -103,6 +105,17 @@ Future<DetectResult> detectSite(String input) async {
     final s = SourceConfig(id: id, name: '8muses', url: 'https://comics.8muses.com/', engine: 'eightmuses');
     final first = await createEngine(s).listPage(null, 1);
     if (first.items.isEmpty) throw SiteException('8muses returned no comics.');
+    return DetectResult(s, first.items, null);
+  }
+  if (normHost(uri.host) == Manhwa18Engine.host || normHost(uri.host) == E621Engine.host) {
+    final e621 = normHost(uri.host) == E621Engine.host;
+    final s = SourceConfig(
+        id: id,
+        name: e621 ? 'e621 Comics' : 'Manhwa18',
+        url: e621 ? 'https://e621.net/' : 'https://manhwa18.cc/',
+        engine: e621 ? 'e621' : 'manhwa18');
+    final first = await createEngine(s).listPage(null, 1);
+    if (first.items.isEmpty) throw SiteException('${s.name} returned no comics.');
     return DetectResult(s, first.items, null);
   }
   if (normHost(uri.host) == 'allporncomic.com') {
@@ -218,7 +231,9 @@ bool upgradeEngine(SourceConfig s) {
   if (host == 'nhentai.net') engine = 'nhentai';
   if (host == 'hitomi.la') engine = 'hitomi';
   if (host.endsWith('8muses.com')) engine = 'eightmuses';
-  if (host == 'allporncomic.com') engine = 'madara';
+  if (host == 'allporncomic.com' || host == 'toonily.com') engine = 'madara';
+  if (host == Manhwa18Engine.host) engine = 'manhwa18';
+  if (host == E621Engine.host) engine = 'e621';
   if (engine == null || s.engine == engine) return false;
   s.engine = engine;
   if (engine == 'luscious') s.url = 'https://members.luscious.net/';
