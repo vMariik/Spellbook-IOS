@@ -202,6 +202,31 @@
    "comics": 1357476,
    "created": "2026-12-11T11:05:19.649609+00:00",
    "recommended": false
+  },
+  {
+   "id": "manhwa18",
+   "host": "manhwa18.cc",
+   "label": "Manhwa18 webtoons",
+   "parts": [
+    "manhwa18.db.gz.000"
+   ],
+   "bytes": 1178479,
+   "comics": 3873,
+   "created": "2026-12-13T23:24:50.238466+00:00",
+   "recommended": true
+  },
+  {
+   "id": "e621",
+   "host": "e621.net",
+   "label": "e621 comics (furry)",
+   "parts": [
+    "e621.db.gz.000",
+    "e621.db.gz.001"
+   ],
+   "bytes": 50894941,
+   "comics": 38370,
+   "created": "2026-12-13T23:29:54.562436+00:00",
+   "recommended": true
   }
  ]
 }
