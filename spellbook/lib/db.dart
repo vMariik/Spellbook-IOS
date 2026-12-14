@@ -286,7 +286,8 @@ class AppDb {
     try {
       return await _d.rawUpdate(
           'UPDATE articles SET rating = (SELECT r.rating FROM rt.ratings r WHERE r.dup = articles.dup) '
-          'WHERE dup IN (SELECT dup FROM rt.ratings)');
+          // Only comics without one yet (re-checking all takes minutes).
+          'WHERE rating IS NULL AND dup IN (SELECT dup FROM rt.ratings)');
     } finally {
       await _d.execute('DETACH DATABASE rt');
     }
@@ -774,19 +775,34 @@ class AppDb {
   /// go above everything already indexed, in the site's order; its tags
   /// replace what an earlier on-phone index saved. Returns how many were new.
   Future<int> importPack(String sourceId, String path) async {
+    final maxBefore = ((await _d.rawQuery('SELECT MAX(id) AS m FROM articles')).first['m'] as num?)?.toInt() ?? 0;
     if (fts) await _dropFtsTriggers();
     try {
       return await _importPack(sourceId, path);
     } finally {
       if (fts) {
-        upgrade.value = 0.95;
-        await _ftsRebuild();
-        upgrade.value = null;
+        // Only the new comics go into the title index (a full rebuild of a
+        // big library takes minutes on a phone).
+        await _d.execute('INSERT INTO articles_fts(rowid, title) SELECT id, title FROM articles WHERE id > ?', [maxBefore]);
+        for (final t in _ftsTriggers) {
+          await _d.execute(t);
+        }
       }
     }
   }
 
   Future<int> _importPack(String sourceId, String path) async {
+    // A big page cache while merging: the indexes being added to are large.
+    await _d.rawQuery('PRAGMA cache_size = -131072');
+    await _d.rawQuery('PRAGMA temp_store = MEMORY');
+    try {
+      return await _importPackInner(sourceId, path);
+    } finally {
+      await _d.rawQuery('PRAGMA cache_size = -8192');
+    }
+  }
+
+  Future<int> _importPackInner(String sourceId, String path) async {
     final before = (await counts(sourceId)).total;
     // Below everything for now; [rebalance] (run after) spreads it in.
     final bottom = await minOrder();
@@ -812,10 +828,17 @@ class AppDb {
           [sourceId],
         );
         await txn.execute('CREATE INDEX temp.idx_pack_ids ON pack_ids(url)');
+        // The pack's tags' ids, looked up once (in memory), not per row.
+        await txn.execute('DROP TABLE IF EXISTS temp.pack_tids');
+        await txn.execute('CREATE TEMP TABLE pack_tids(ns TEXT, name TEXT, id INTEGER, PRIMARY KEY(ns, name)) WITHOUT ROWID');
+        await txn.execute('INSERT INTO temp.pack_tids SELECT t.ns, t.name, tn.id FROM '
+            '(SELECT DISTINCT ns, name FROM pack.tags) t JOIN tag_names tn ON tn.ns = t.ns AND tn.name = t.name');
         await txn.execute(
           'INSERT OR IGNORE INTO article_tags(aid, tid) '
-          'SELECT m.id, tn.id FROM pack.tags t JOIN pack_ids m ON m.url = t.url '
-          'JOIN tag_names tn ON tn.ns = t.ns AND tn.name = t.name',
+          // Comic by comic, reading each one's tags straight off the pack's
+          // (url, …) key, so nothing is looked up row by row.
+          'SELECT m.id, p.id FROM pack_ids m CROSS JOIN pack.tags t ON t.url = m.url '
+          'CROSS JOIN temp.pack_tids p ON p.ns = t.ns AND p.name = t.name',
         );
         await txn.execute(
           "UPDATE articles SET lang = COALESCE((SELECT t.name FROM pack.tags t WHERE t.url = articles.url "
@@ -828,7 +851,9 @@ class AppDb {
       await _d.execute('DETACH DATABASE pack');
     }
     _tids.clear();
-    await recountTags();
+    await _d.execute('UPDATE tag_names SET cnt = (SELECT COUNT(*) FROM article_tags WHERE tid = tag_names.id) '
+        'WHERE id IN (SELECT id FROM temp.pack_tids)');
+    await _d.execute('DROP TABLE IF EXISTS temp.pack_tids');
     return (await counts(sourceId)).total - before;
   }
 

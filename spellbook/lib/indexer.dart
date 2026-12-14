@@ -192,7 +192,13 @@ class Indexer extends ChangeNotifier {
     while (_running.contains(s.id)) {
       await Future<void>.delayed(const Duration(milliseconds: 200));
     }
-    await _rebalanceSoon();
+    // Spread just this site through Latest (the others are already spread).
+    if (store.orderVersion < 1) {
+      await _rebalanceSoon();
+    } else {
+      await db.rebalanceSite(s.id);
+      _order = await db.maxOrder();
+    }
     s.profile
       ..['listDone'] = true
       ..['lastUpdate'] = made.millisecondsSinceEpoch
