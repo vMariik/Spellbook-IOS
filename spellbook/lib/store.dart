@@ -92,7 +92,7 @@ class AppStore extends ChangeNotifier {
   String themeMode = 'dark'; // system | light | dark
   bool blackMode = false;
   int displayMode = 0; // 0: 3-col grid, 1: 2-col grid, 2: list, 3: detail
-  String sort = 'latest'; // latest | title | random
+  String sort = 'best'; // best (relevance) | latest | rated | title | random
   String viewer = 'scroll'; // scroll | book
   bool rtl = false;
   bool recordPrompt = true;
@@ -249,7 +249,15 @@ class AppStore extends ChangeNotifier {
     themeMode = p.getString('themeMode') ?? 'dark';
     blackMode = p.getBool('blackMode') ?? false;
     displayMode = p.getInt('displayMode') ?? 0;
-    sort = p.getString('sort') ?? 'latest';
+    sort = p.getString('sort') ?? 'best';
+    // Relevance became the default in 2.24: move the old default over once.
+    if (p.getBool('sortRelevance') != true) {
+      if (sort == 'latest') {
+        sort = 'best';
+        await p.setString('sort', sort);
+      }
+      await p.setBool('sortRelevance', true);
+    }
     viewer = p.getString('viewer') ?? 'scroll';
     rtl = p.getBool('rtl') ?? false;
     recordPrompt = p.getBool('recordPrompt') ?? true;

@@ -254,6 +254,12 @@ class AppDb {
     return fts;
   }
 
+  /// The plain words of a query that the title index can rank by.
+  List<String> _rankWords(String query) => [
+        for (final t in parseQuery(query))
+          if (t.ns == null && !t.exclude && fts && ftsWord(t.value)) t.value
+      ];
+
   /// The words of a title search, as a full-text query: every word, each
   /// also matching longer words it starts ("drag" finds "dragon").
   static String ftsMatch(List<String> words) =>
@@ -674,25 +680,31 @@ class AppDb {
 
   /// Every site takes turns: the newest match from each site, then the
   /// next from each, and so on; a site that runs out drops out of the turn.
-  Future<List<int>> _evenIds(String key, SqlWhere where, List<String> sites, int need) async {
+  Future<List<int>> _evenIds(String key, SqlWhere where, List<String> sites, int need,
+      {Future<List<int>> Function(String site, int limit, int offset)? fetch}) async {
     final lists = _even.putIfAbsent(key, () {
       if (_even.length > 6) _even.remove(_even.keys.first);
       return {for (final s in sites) s: (<int>[], false)};
     });
+    final siteSql = _siteIndex ? "(a.source_id || '') = ?" : '+a.source_id = ?';
+    final read = fetch ??
+        (String site, int limit, int offset) async => [
+              for (final r in await _d.rawQuery(
+                'SELECT a.id FROM articles a WHERE $siteSql AND (${where.sql}) '
+                'ORDER BY a.added DESC, a.id DESC LIMIT ? OFFSET ?',
+                [site, ...where.args, limit, offset],
+              ))
+                r['id'] as int
+            ];
     // A site with this many fewer matches than the others shows them all at
     // the start; read each site in steps, as far as the page needs.
     Future<void> more(String site, int upTo) async {
       final (ids, done) = lists[site]!;
       if (done || ids.length >= upTo) return;
       final want = math.max(upTo - ids.length, 40);
-      final siteSql = _siteIndex ? "(a.source_id || '') = ?" : '+a.source_id = ?';
-      final rows = await _d.rawQuery(
-        'SELECT a.id FROM articles a WHERE $siteSql AND (${where.sql}) '
-        'ORDER BY a.added DESC, a.id DESC LIMIT ? OFFSET ?',
-        [site, ...where.args, want, ids.length],
-      );
-      ids.addAll(rows.map((r) => r['id'] as int));
-      lists[site] = (ids, rows.length < want);
+      final got = await read(site, want, ids.length);
+      ids.addAll(got);
+      lists[site] = (ids, got.length < want);
     }
 
     final out = <int>[];
@@ -989,10 +1001,46 @@ class AppDb {
             [...where.args, start, limit - rows.length]));
       }
       rows.shuffle();
-    } else if (sort == 'latest' && sources.length > 1) {
+    } else if ((sort == 'latest' || sort == 'best') && sources.length > 1) {
+      // Every site takes turns. Best match: within each site, titles that
+      // match the words best come first (BM25), then its other matches,
+      // newest first; with no words to rank by, newest first.
       final sites = sources.keys.toList()..sort();
-      final key = [query, sites.join(','), excluded.map((t) => '${t.ns}:${t.name}').join(','), dedupe, upTo].join('|');
-      final ids = (await _evenIds(key, where, sites, offset + limit)).skip(offset).toList();
+      final words = sort == 'best' ? _rankWords(query) : const <String>[];
+      final key = [sort, query, sites.join(','), excluded.map((t) => '${t.ns}:${t.name}').join(','), dedupe, upTo]
+          .join('|');
+      Future<List<int>> Function(String, int, int)? fetch;
+      if (words.isNotEmpty) {
+        final match = ftsMatch(words);
+        final siteSql = _siteIndex ? "(a.source_id || '') = ?" : '+a.source_id = ?';
+        final titledCount = <String, int>{};
+        fetch = (site, lim, off) async {
+          final out = <int>[];
+          final titled = titledCount[site];
+          if (titled == null || off < titled) {
+            final rows = await _d.rawQuery(
+              'SELECT a.id FROM (SELECT rowid AS rid, bm25(articles_fts) AS r FROM articles_fts WHERE articles_fts MATCH ?) f '
+              'JOIN articles a ON a.id = f.rid WHERE $siteSql AND (${where.sql}) '
+              'ORDER BY f.r, a.rating DESC, a.added DESC, a.id DESC LIMIT ? OFFSET ?',
+              [match, site, ...where.args, lim, off],
+            );
+            out.addAll(rows.map((r) => r['id'] as int));
+            if (out.length < lim) titledCount[site] = off + out.length;
+          }
+          if (out.length < lim) {
+            final t = titledCount[site]!;
+            final rows = await _d.rawQuery(
+              'SELECT a.id FROM articles a WHERE $siteSql AND (${where.sql}) '
+              'AND a.id NOT IN (SELECT rowid FROM articles_fts WHERE articles_fts MATCH ?) '
+              'ORDER BY a.added DESC, a.id DESC LIMIT ? OFFSET ?',
+              [site, ...where.args, match, lim - out.length, math.max(0, off + out.length - t)],
+            );
+            out.addAll(rows.map((r) => r['id'] as int));
+          }
+          return out;
+        };
+      }
+      final ids = (await _evenIds(key, where, sites, offset + limit, fetch: fetch)).skip(offset).toList();
       final byId = <int, Map<String, Object?>>{};
       for (var i = 0; i < ids.length; i += 500) {
         final chunk = ids.sublist(i, math.min(i + 500, ids.length));

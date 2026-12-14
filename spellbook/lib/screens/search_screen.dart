@@ -134,7 +134,13 @@ class _SearchScreenState extends State<SearchScreen> {
       try {
         final fresh = await db.searchCount(store.effectiveQuery(_query),
             dedupe: store.hideDuplicates, sources: _sources, excluded: store.excludedTagList, after: _upTo);
-        if (mounted) setState(() => _newCount = fresh);
+        if (!mounted) return;
+        // Still on the first page: just show the new comics in place.
+        if (fresh > 0 && _items.length <= _pageSize && !_loading) {
+          _run();
+          return;
+        }
+        setState(() => _newCount = fresh);
       } catch (_) {}
     });
   }
@@ -566,9 +572,9 @@ class _SearchScreenState extends State<SearchScreen> {
                     onSelected: store.setSort,
                     itemBuilder: (_) => [
                       CheckedPopupMenuItem(
-                          value: 'latest', checked: store.sort == 'latest', child: const Text('Latest')),
+                          value: 'best', checked: store.sort == 'best', child: const Text('Relevance')),
                       CheckedPopupMenuItem(
-                          value: 'best', checked: store.sort == 'best', child: const Text('Best match')),
+                          value: 'latest', checked: store.sort == 'latest', child: const Text('Latest')),
                       CheckedPopupMenuItem(
                           value: 'rated', checked: store.sort == 'rated', child: const Text('Top rated')),
                       CheckedPopupMenuItem(
