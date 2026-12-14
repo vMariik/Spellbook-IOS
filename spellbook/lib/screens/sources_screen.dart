@@ -476,13 +476,23 @@ class SourcesScreen extends StatelessWidget {
                           ),
                           isThreeLine: true,
                           onTap: () => _menu(context, s),
-                          trailing: Switch(
-                            value: s.enabled,
-                            onChanged: (v) {
-                              s.enabled = v;
-                              store.saveSources();
-                              if (v) indexer.run(s);
-                            },
+                          trailing: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              IconButton(
+                                tooltip: 'Remove site',
+                                icon: const Icon(Icons.delete_outline),
+                                onPressed: () => _delete(context, s),
+                              ),
+                              Switch(
+                                value: s.enabled,
+                                onChanged: (v) {
+                                  s.enabled = v;
+                                  store.saveSources();
+                                  if (v) indexer.run(s);
+                                },
+                              ),
+                            ],
                           ),
                         ),
                         if (!hasPack(s))

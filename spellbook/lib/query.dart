@@ -92,15 +92,19 @@ SqlWhere buildWhere(
   final parts = <String>[];
   final args = <Object?>[];
 
-  var ids = sources.keys.toList();
-  for (final t in terms.where((t) => t.ns == 'source')) {
-    final match = sources.entries
-        .where((e) => e.value.toLowerCase().contains(t.value) || e.key == t.value)
-        .map((e) => e.key)
-        .toSet();
-    ids = t.exclude
-        ? ids.where((id) => !match.contains(id)).toList()
-        : ids.where(match.contains).toList();
+  // Sites: any of the "source:" ones asked for (several add up), minus any
+  // "-source:" ones.
+  Set<String> matching(String v) => sources.entries
+      .where((e) => e.value.toLowerCase().contains(v) || e.key == v)
+      .map((e) => e.key)
+      .toSet();
+  final wanted = terms.where((t) => t.ns == 'source' && !t.exclude).toList();
+  var ids = wanted.isEmpty
+      ? sources.keys.toList()
+      : sources.keys.where({for (final t in wanted) ...matching(t.value)}.contains).toList();
+  for (final t in terms.where((t) => t.ns == 'source' && t.exclude)) {
+    final m = matching(t.value);
+    ids = ids.where((id) => !m.contains(id)).toList();
   }
   if (ids.isEmpty) return const SqlWhere('0', []);
   parts.add('a.source_id IN (${List.filled(ids.length, '?').join(',')})');

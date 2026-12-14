@@ -400,6 +400,43 @@ class _SearchScreenState extends State<SearchScreen> {
     _run();
   }
 
+  /// The word that picks a site in a search ("source:hitomi").
+  static String sourceToken(SourceConfig s) {
+    final w = s.name.toLowerCase().split(RegExp(r'\s+')).first.replaceAll(RegExp(r'[^a-z0-9\-]'), '');
+    return w.isEmpty ? s.id : w;
+  }
+
+  /// One button per site: tap to search only it (or add it to the sites
+  /// picked); tap again to take it out.
+  Widget _sourceChips(ThemeData theme, List<SourceConfig> enabled) {
+    final parts = _query.split(' ').where((p) => p.isNotEmpty).toList();
+    return SizedBox(
+      height: 40,
+      child: ListView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        children: [
+          for (final s in enabled)
+            Padding(
+              padding: const EdgeInsets.only(right: 6),
+              child: FilterChip(
+                visualDensity: VisualDensity.compact,
+                label: Text(s.name),
+                selected: parts.contains('source:${sourceToken(s)}'),
+                onSelected: (on) {
+                  final t = 'source:${sourceToken(s)}';
+                  final next = [...parts]..remove(t);
+                  if (on) next.add(t);
+                  _query = next.join(' ');
+                  _run();
+                },
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -586,6 +623,7 @@ class _SearchScreenState extends State<SearchScreen> {
                 ],
               ),
             ),
+            if (enabled.length > 1) _sourceChips(theme, enabled),
             Padding(
               padding: const EdgeInsets.fromLTRB(20, 2, 20, 6),
               child: Row(

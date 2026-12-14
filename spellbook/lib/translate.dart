@@ -9,6 +9,10 @@ import 'package:google_mlkit_translation/google_mlkit_translation.dart';
 
 import 'package:vision_ocr/vision_ocr.dart';
 
+import 'dart:convert';
+
+import 'net.dart';
+
 import 'ocr_cleanup.dart';
 
 /// On-device page translation: Google ML Kit reads the text on a page and
@@ -159,6 +163,17 @@ class PageTranslator {
     if (sources.isEmpty) return PageTranslation(w, h, const [], note: 'No text found on this page.');
 
     var code = lang.code;
+    // Online first: Google Translate is far better than the on-device
+    // models, especially for Japanese. Offline, or if it fails, the
+    // on-device model takes over.
+    final online = await _translateOnline(sources, code);
+    if (online != null) {
+      final (detected, blocks) = online;
+      if (blocks.isEmpty && detected == 'en') {
+        return PageTranslation(w, h, const [], note: 'Already in English.');
+      }
+      if (blocks.isNotEmpty) return PageTranslation(w, h, blocks);
+    }
     if (code == null) {
       final all = sources.map((s) => s.$2).join(' ');
       try {
@@ -196,6 +211,49 @@ class PageTranslator {
       throw TranslateException('Translating', e);
     }
     return PageTranslation(w, h, out);
+  }
+
+  /// Google Translate (the free endpoint Google's own web widgets use).
+  /// Returns the detected language and the translated bubbles, or null when
+  /// it can't be reached.
+  Future<(String, List<TranslatedBlock>)?> _translateOnline(List<(ui.Rect, String)> sources, String? code) async {
+    final out = <TranslatedBlock>[];
+    var detected = '';
+    try {
+      final results = await Future.wait([
+        for (final (_, text) in sources)
+          httpClient
+              .get(
+                Uri.https('translate.googleapis.com', '/translate_a/single', {
+                  'client': 'gtx',
+                  'sl': code ?? 'auto',
+                  'tl': 'en',
+                  'dt': 't',
+                  'q': text,
+                }),
+                headers: const {'User-Agent': 'Mozilla/5.0'},
+              )
+              .timeout(const Duration(seconds: 12)),
+      ]);
+      for (var i = 0; i < results.length; i++) {
+        final res = results[i];
+        if (res.statusCode != 200) return null;
+        final j = jsonDecode(utf8.decode(res.bodyBytes));
+        if (j is! List || j.isEmpty) continue;
+        if (j.length > 2 && j[2] is String) detected = j[2] as String;
+        final english = [
+          for (final seg in (j[0] as List? ?? const []))
+            if (seg is List && seg.isNotEmpty && seg[0] is String) seg[0] as String
+        ].join().trim();
+        if (english.isEmpty) continue;
+        // Untranslated (already English): leave the page as it is.
+        if (detected == 'en') continue;
+        out.add(TranslatedBlock(sources[i].$1, english));
+      }
+    } catch (_) {
+      return null;
+    }
+    return (detected, out);
   }
 
   TranslateLanguage? _languageFor(String code) {
